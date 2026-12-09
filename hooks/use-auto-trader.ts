@@ -22,8 +22,12 @@ import {
  *      ticks with the double check from lib/auto-scan.ts.
  *   2. Nothing passed → don't trade; wait and scan again later.
  *   3. Something passed → watch live ticks on that market and place a 1-tick
- *      trade each time the signal appears, until take-profit / stop-loss (the
- *      whole session stops) or the trades-per-scan limit (scan again).
+ *      trade each time the signal appears ("once per signal"), or after a
+ *      signal keep trading the same bet until take profit ("until take
+ *      profit"). The session stops at take profit / stop loss; in "once per
+ *      signal" mode it rescans after the trades-per-scan limit.
+ *   Before every trade, a stake whose loss would take the session past the
+ *   stop loss is either refused (session stops) or lowered to fit.
  * Trades only on a demo account (which includes the practice balance) unless
  * real-account trading is switched on.
  */
@@ -58,6 +62,14 @@ export interface AutoSettings {
   stopLoss: number;
   /** Scan again after this many trades on one combination. */
   tradesBeforeRescan: number;
+  /**
+   * once: one trade per signal, then wait for the next signal.
+   * untilTp: after a signal, keep trading the same bet on the following ticks
+   * until take profit (or stop loss) ends the session.
+   */
+  tradeMode: 'once' | 'untilTp';
+  /** When the next stake could take the session past the stop loss: stop, or lower the stake to fit. */
+  nearStopLoss: 'stop' | 'shrink';
   allowReal: boolean;
 }
 
@@ -301,15 +313,31 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
       addLog('info', `Watching ${combo.symbolName} for: ${describeCombo(combo)}.`);
       let tradesHere = 0;
       try {
-        while (runningRef.current && tradesHere < s.tradesBeforeRescan) {
-          setPhase('watching');
-          const side = await new Promise<Side | null>((resolve) => {
-            waiterRef.current = resolve;
-          });
-          if (side === null || !runningRef.current) return 'stop';
+        /**
+         * Place one 1-tick trade on `bet` and settle it. Returns 'stop' when
+         * the session should end (take profit, stop loss, balance), else 'ok'.
+         */
+        const placeTrade = async (bet: Side, followUp: boolean): Promise<'ok' | 'stop'> => {
+          let stake = round2(Math.max(MIN_STAKE, session.stake));
 
-          const bet = betSide(combo.direction, side);
-          const stake = round2(Math.max(MIN_STAKE, session.stake));
+          // Stop-loss guard: never place a trade whose loss would take the
+          // session past the stop loss.
+          if (s.stopLoss > 0) {
+            const room = round2(s.stopLoss + session.profit);
+            if (stake > room) {
+              const fitted = Math.floor(room * 100) / 100;
+              if (s.nearStopLoss === 'shrink' && fitted >= MIN_STAKE) {
+                addLog('info', `Stake lowered from ${stake.toFixed(2)} to ${fitted.toFixed(2)} so a loss can't pass the stop loss.`);
+                stake = fitted;
+              } else {
+                addLog(
+                  'loss',
+                  `Stopped before the next trade: a ${stake.toFixed(2)} loss would take you past the stop loss (P/L ${session.profit.toFixed(2)}, limit -${s.stopLoss.toFixed(2)}).`
+                );
+                return 'stop';
+              }
+            }
+          }
           const bal = balanceRef.current;
           if (bal !== null && stake > bal) {
             addLog('error', `Stopped: the next stake (${stake.toFixed(2)}) is more than your balance (${bal.toFixed(2)}).`);
@@ -318,7 +346,7 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
 
           setPhase('trading');
           const params = contractParams(combo.contract, bet);
-          const res = await ws.send<{ buy?: { contract_id: number } }>({
+          const res = await ws.send<{ buy?: { contract_id: number }; error?: { message?: string } }>({
             buy: 1,
             price: stake,
             parameters: {
@@ -332,13 +360,13 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
               ...(params.barrier ? { barrier: params.barrier } : {}),
             },
           });
-          if (!res.buy) throw new Error('Purchase failed');
+          if (!res.buy) throw new Error(res.error?.message ? `Purchase failed: ${res.error.message}` : 'Purchase failed');
           const pnl = round2(await awaitResult(res.buy.contract_id));
 
           tradesHere++;
           session.trades++;
           session.profit = round2(session.profit + pnl);
-          const label = CONTRACT_LABELS[combo.contract][bet];
+          const label = `${CONTRACT_LABELS[combo.contract][bet]}${followUp ? ' (follow-up)' : ''}`;
           if (pnl > 0) {
             session.wins++;
             session.lossRun = 0;
@@ -359,6 +387,27 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
           }
           if (s.stopLoss > 0 && session.profit <= -s.stopLoss) {
             addLog('loss', `Stop-loss reached (${session.profit.toFixed(2)}). Auto stopped.`);
+            return 'stop';
+          }
+          return 'ok';
+        };
+
+        while (runningRef.current && tradesHere < s.tradesBeforeRescan) {
+          setPhase('watching');
+          const side = await new Promise<Side | null>((resolve) => {
+            waiterRef.current = resolve;
+          });
+          if (side === null || !runningRef.current) return 'stop';
+
+          const bet = betSide(combo.direction, side);
+          if ((await placeTrade(bet, false)) === 'stop') return 'stop';
+
+          // "Until take profit": keep trading the same bet, one trade after
+          // another, until take profit or stop loss ends the session.
+          if (s.tradeMode === 'untilTp') {
+            while (runningRef.current) {
+              if ((await placeTrade(bet, true)) === 'stop') return 'stop';
+            }
             return 'stop';
           }
         }
@@ -388,6 +437,12 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
         return addLog('error', 'Pick at least one market, contract and direction.');
       }
       if (!(s.stake >= MIN_STAKE)) return addLog('error', `The stake must be at least ${MIN_STAKE}.`);
+      if (s.tradeMode === 'untilTp' && !(s.takeProfit > 0)) {
+        return addLog('error', '"Until take profit" needs a take profit above 0, or it would never stop.');
+      }
+      if (s.stopLoss > 0 && s.stake > s.stopLoss) {
+        return addLog('error', 'The stake is bigger than the stop loss. Raise the stop loss or lower the stake.');
+      }
 
       runningRef.current = true;
       setRunning(true);

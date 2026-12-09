@@ -42,6 +42,8 @@ interface Saved {
   takeProfit: string;
   stopLoss: string;
   tradesBeforeRescan: string;
+  tradeMode: 'once' | 'untilTp';
+  nearStopLoss: 'stop' | 'shrink';
 }
 
 const DEFAULTS: Saved = {
@@ -61,6 +63,8 @@ const DEFAULTS: Saved = {
   takeProfit: '1',
   stopLoss: '3',
   tradesBeforeRescan: '20',
+  tradeMode: 'once',
+  nearStopLoss: 'stop',
 };
 
 interface AutoTraderViewProps {
@@ -158,6 +162,8 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
       takeProfit: Math.max(0, parseFloat(cfg.takeProfit) || 0),
       stopLoss: Math.max(0, parseFloat(cfg.stopLoss) || 0),
       tradesBeforeRescan: Math.max(1, parseInt(cfg.tradesBeforeRescan, 10) || 20),
+      tradeMode: cfg.tradeMode,
+      nearStopLoss: cfg.nearStopLoss,
       allowReal,
     };
   };
@@ -379,7 +385,7 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
                 ['Reset after losses', 'maxSteps', cfg.stakeMode === 'martingale'],
                 ['Take profit', 'takeProfit', true],
                 ['Stop loss', 'stopLoss', true],
-                ['Rescan after trades', 'tradesBeforeRescan', true],
+                ['Rescan after trades', 'tradesBeforeRescan', cfg.tradeMode === 'once'],
               ] as const
             ).map(([label, key, enabled]) => (
               <div key={key} className="flex flex-col gap-1">
@@ -387,6 +393,37 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
                 <Input value={cfg[key]} onChange={(e) => set(key, e.target.value)} inputMode="decimal" disabled={busy || !enabled} />
               </div>
             ))}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Trades per signal</Label>
+              <Select value={cfg.tradeMode} onValueChange={(v) => set('tradeMode', v as Saved['tradeMode'])} disabled={busy}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="once">Once per signal</SelectItem>
+                  <SelectItem value="untilTp">Until take profit</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                {cfg.tradeMode === 'once'
+                  ? 'One trade on the tick after each signal, then wait for the next signal.'
+                  : 'After a signal, keep trading the same bet on the next ticks until take profit or stop loss. Only the first trade is backed by the scan; follow-ups are ordinary 50/50 trades.'}
+              </p>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">If a loss would pass the stop loss</Label>
+              <Select value={cfg.nearStopLoss} onValueChange={(v) => set('nearStopLoss', v as Saved['nearStopLoss'])} disabled={busy}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="stop">Stop before the trade</SelectItem>
+                  <SelectItem value="shrink">Lower the stake to fit</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                Checked before every trade, so the session never loses more than the stop loss.
+              </p>
+            </div>
           </div>
 
           {isReal && !allowReal && (
