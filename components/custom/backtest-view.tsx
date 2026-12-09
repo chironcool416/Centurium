@@ -28,11 +28,17 @@ import type { ActiveSymbol, DerivWS } from '@deriv/core';
 const STORAGE_KEY = 'centurium:backtest-settings';
 const DEFAULT_SYMBOL = 'R_100';
 const VOL_SYMBOL = /^(R_\d+|1HZ\d+V)$/;
-const TICK_OPTIONS = [5000, 10000, 25000, 50000, 100000];
+const HISTORY_OPTIONS: [number, string][] = [
+  [6, 'Last 6 hours'],
+  [12, 'Last 12 hours'],
+  [24, 'Last 24 hours'],
+  [72, 'Up to 3 days (saved)'],
+  [168, 'Up to 7 days (saved)'],
+];
 
 interface SavedSettings {
   symbol: string;
-  tickCount: number;
+  historyHours: number;
   contract: BacktestContract;
   direction: BacktestDirection;
   streakLength: string;
@@ -47,7 +53,7 @@ interface SavedSettings {
 
 const DEFAULTS: SavedSettings = {
   symbol: DEFAULT_SYMBOL,
-  tickCount: 50000,
+  historyHours: 24,
   contract: 'evenodd',
   direction: 'opposite',
   streakLength: '7',
@@ -120,7 +126,7 @@ export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticat
     const market = symbols.find((s) => s.underlying_symbol === cfg.symbol);
     // Volatility indices quote to 2 decimals (R_100) or more; default to 2.
     const pipSize = market ? pipSizeFromPip(market.pip_size) : 2;
-    void bt.run(cfg.symbol, pipSize, cfg.tickCount, {
+    void bt.run(cfg.symbol, pipSize, cfg.historyHours, {
       contract: cfg.contract,
       direction: cfg.direction,
       streakLength: Math.max(1, parseInt(cfg.streakLength, 10) || 1),
@@ -134,7 +140,6 @@ export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticat
     });
   };
 
-  const progress = bt.loaded.want ? (bt.loaded.got / bt.loaded.want) * 100 : 0;
   const r = bt.result;
 
   return (
@@ -162,7 +167,7 @@ export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticat
             <FlaskConical className="h-5 w-5 text-primary" /> Backtest
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Test a streak rule on real past ticks before you risk money on it. Places no trades and works without logging in. Your settings are saved on this device.
+            Test a streak rule on real past ticks before you risk money on it. Places no trades and works without logging in. Deriv only keeps 24 hours of ticks; longer history builds up in this browser each day you use it. Your settings are saved on this device.
           </p>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -183,12 +188,12 @@ export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticat
               </Select>
             </div>
             <div className="flex flex-col gap-1">
-              <Label className="text-xs uppercase text-muted-foreground">Ticks to test</Label>
-              <Select value={String(cfg.tickCount)} onValueChange={(v) => set('tickCount', Number(v))} disabled={loading}>
+              <Label className="text-xs uppercase text-muted-foreground">History</Label>
+              <Select value={String(cfg.historyHours)} onValueChange={(v) => set('historyHours', Number(v))} disabled={loading}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {TICK_OPTIONS.map((n) => (
-                    <SelectItem key={n} value={String(n)}>{n.toLocaleString()}</SelectItem>
+                  {HISTORY_OPTIONS.map(([h, label]) => (
+                    <SelectItem key={h} value={String(h)}>{label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -286,13 +291,11 @@ export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticat
           {loading && (
             <div className="flex flex-col gap-2 rounded-lg border bg-background/40 p-3">
               <div className="flex justify-between text-xs text-muted-foreground">
-                <span>Downloading ticks for {symbolName(cfg.symbol, symbols)}</span>
-                <span className="font-semibold text-foreground">
-                  {bt.loaded.got.toLocaleString()} / {bt.loaded.want.toLocaleString()}
-                </span>
+                <span>Downloading new ticks for {symbolName(cfg.symbol, symbols)}</span>
+                <span className="font-semibold text-foreground">{bt.loaded.fresh.toLocaleString()} new ticks</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-muted">
-                <div className="h-full bg-primary transition-all" style={{ width: `${progress}%` }} />
+                <div className="h-full w-1/3 animate-pulse bg-primary" />
               </div>
             </div>
           )}
