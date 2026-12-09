@@ -12,12 +12,17 @@ import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
 import { CONTRACT_LABELS, MIN_STAKE, type BacktestContract, type BacktestDirection, type StakeMode } from '@/lib/backtest';
 import { countCombos, describeCombo, MIN_TRAIN_TRADES, MIN_TEST_TRADES } from '@/lib/auto-scan';
 import { useAutoTrader, type AutoSettings } from '@/hooks/use-auto-trader';
+import { clearStoredTicks, storedHours } from '@/lib/tick-store';
 import type { ActiveSymbol, DerivWS } from '@deriv/core';
 
 const STORAGE_KEY = 'centurium:auto-settings';
 const MARKETS = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'];
 const CONTRACTS: BacktestContract[] = ['evenodd', 'overunder', 'risefall'];
-const TICK_OPTIONS = [10000, 20000, 50000, 100000];
+const HISTORY_OPTIONS: [number, string][] = [
+  [24, 'Last 24 hours'],
+  [72, 'Up to 3 days'],
+  [168, 'Up to 7 days'],
+];
 const HOLDOUT_OPTIONS = [0.2, 0.3, 0.4];
 
 interface Saved {
@@ -26,7 +31,7 @@ interface Saved {
   directions: BacktestDirection[];
   streakMin: string;
   streakMax: string;
-  ticksPerMarket: number;
+  historyHours: number;
   holdout: number;
   rescanMinutes: string;
   payoutPct: string;
@@ -45,7 +50,7 @@ const DEFAULTS: Saved = {
   directions: ['opposite', 'same'],
   streakMin: '3',
   streakMax: '9',
-  ticksPerMarket: 50000,
+  historyHours: 168,
   holdout: 0.3,
   rescanMinutes: '15',
   payoutPct: '95.4',
@@ -92,6 +97,8 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
   const [restored, setRestored] = useState(false);
   const [allowReal, setAllowReal] = useState(false);
   const [confirmingReal, setConfirmingReal] = useState(false);
+  const [saved, setSaved] = useState<Record<string, number>>({});
+  const [confirmingClear, setConfirmingClear] = useState(false);
   const set = <K extends keyof Saved>(key: K, value: Saved[K]) => setCfg((prev) => ({ ...prev, [key]: value }));
   const toggle = <T,>(list: T[], item: T) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
@@ -114,6 +121,20 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
   }, [restored, cfg]);
 
   const bot = useAutoTrader({ ws, isConnected, isAuthenticated, accountType, balance, currency, symbols });
+
+  // How much history is saved in this browser; refreshed after every scan.
+  useEffect(() => {
+    let alive = true;
+    void storedHours(MARKETS).then((h) => alive && setSaved(h));
+    return () => {
+      alive = false;
+    };
+  }, [bot.scanNo]);
+  const clearSaved = async () => {
+    await clearStoredTicks();
+    setSaved(await storedHours(MARKETS));
+    setConfirmingClear(false);
+  };
   const busy = bot.running;
   const isReal = accountType === 'real';
 
@@ -126,7 +147,7 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
       directions: cfg.directions,
       streakMin: lo,
       streakMax: hi,
-      ticksPerMarket: cfg.ticksPerMarket,
+      historyHours: cfg.historyHours,
       holdout: cfg.holdout,
       rescanMinutes: Math.max(1, parseFloat(cfg.rescanMinutes) || 15),
       payoutPct: Math.max(1, parseFloat(cfg.payoutPct) || 95.4),
@@ -147,9 +168,7 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
     return countCombos(cfg.markets.length, { contracts: cfg.contracts, directions: cfg.directions, streakMin: lo, streakMax: hi, holdout: cfg.holdout, payoutPct: 95.4 });
   }, [cfg]);
 
-  const scanPct = bot.progress.total
-    ? ((bot.progress.index - 1 + (bot.progress.want ? bot.progress.got / bot.progress.want : 0)) / bot.progress.total) * 100
-    : 0;
+  const scanPct = bot.progress.total ? ((bot.progress.index - 0.5) / bot.progress.total) * 100 : 0;
   const mins = Math.floor(bot.countdown / 60);
   const secs = String(bot.countdown % 60).padStart(2, '0');
   const winRate = bot.stats.trades ? bot.stats.wins / bot.stats.trades : null;
@@ -214,12 +233,12 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
               <Input value={cfg.streakMax} onChange={(e) => set('streakMax', e.target.value)} inputMode="numeric" disabled={busy} />
             </div>
             <div className="flex flex-col gap-1">
-              <Label className="text-xs uppercase text-muted-foreground">Ticks per market</Label>
-              <Select value={String(cfg.ticksPerMarket)} onValueChange={(v) => set('ticksPerMarket', Number(v))} disabled={busy}>
+              <Label className="text-xs uppercase text-muted-foreground">History</Label>
+              <Select value={String(cfg.historyHours)} onValueChange={(v) => set('historyHours', Number(v))} disabled={busy}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {TICK_OPTIONS.map((n) => (
-                    <SelectItem key={n} value={String(n)}>{n.toLocaleString()}</SelectItem>
+                  {HISTORY_OPTIONS.map(([h, label]) => (
+                    <SelectItem key={h} value={String(h)}>{label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -244,6 +263,23 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
               <Input value={cfg.payoutPct} onChange={(e) => set('payoutPct', e.target.value)} inputMode="decimal" disabled={busy} />
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-background/40 px-3 py-2 text-xs text-muted-foreground">
+            <span>
+              Deriv keeps 24 hours of ticks. Saved in this browser:{' '}
+              {MARKETS.map((m) => `${shortName(m)} ${((saved[m] ?? 0) / 24).toFixed(1)}d`).join(' · ')}
+            </span>
+            {!confirmingClear ? (
+              <button type="button" className="ml-auto underline disabled:opacity-50" disabled={busy} onClick={() => setConfirmingClear(true)}>
+                Clear saved history
+              </button>
+            ) : (
+              <span className="ml-auto flex items-center gap-2">
+                Clear all saved ticks?
+                <button type="button" className="font-semibold text-red-400 underline" onClick={() => void clearSaved()}>Yes, clear</button>
+                <button type="button" className="underline" onClick={() => setConfirmingClear(false)}>Cancel</button>
+              </span>
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -261,7 +297,7 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
                 <div className="flex justify-between text-xs text-muted-foreground">
                   <span>Downloading {bot.progress.name}</span>
                   <span className="font-semibold text-foreground">
-                    {bot.progress.got.toLocaleString()} / {bot.progress.want.toLocaleString()} ticks · market {bot.progress.index}/{bot.progress.total}
+                    {bot.progress.fresh.toLocaleString()} new ticks · market {bot.progress.index}/{bot.progress.total}
                   </span>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-muted">

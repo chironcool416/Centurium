@@ -1,6 +1,7 @@
 import {
   classifySide,
   outcomeIndex,
+  gapBefore,
   CONTRACT_LABELS,
   STREAK_WORDS,
   type BacktestContract,
@@ -28,6 +29,8 @@ export interface MarketData {
   name: string;
   pipSize: number;
   prices: number[];
+  /** Epoch of each tick; used to find gaps in saved history. */
+  times: number[];
 }
 
 export interface AutoScanOptions {
@@ -116,6 +119,7 @@ function stats(trades: number, wins: number, breakEven: number): SampleStats {
  */
 function countRule(
   sides: (Side | null)[],
+  gaps: boolean[],
   contract: BacktestContract,
   L: number,
   direction: BacktestDirection
@@ -125,6 +129,10 @@ function countRule(
   let runSide: Side | null = null;
   let runLen = 0;
   for (let i = 0; outcomeIndex(contract, i) < sides.length; i++) {
+    if (gaps[i]) {
+      runSide = null;
+      runLen = 0;
+    }
     const side = sides[i];
     if (side === null) {
       runSide = null;
@@ -137,6 +145,10 @@ function countRule(
       runLen = 1;
     }
     if (runLen !== L) continue;
+    const at = outcomeIndex(contract, i);
+    let crossesGap = false;
+    for (let j = i + 1; j <= at; j++) if (gaps[j]) crossesGap = true;
+    if (crossesGap) continue;
     const bet: Side = direction === 'same' ? side : side === 'A' ? 'B' : 'A';
     trades++;
     if (sides[outcomeIndex(contract, i)] === bet) wins++;
@@ -144,9 +156,18 @@ function countRule(
   return { trades, wins };
 }
 
-function classifyAll(contract: BacktestContract, prices: number[], pipSize: number): (Side | null)[] {
+function classifyAll(contract: BacktestContract, prices: number[], gaps: boolean[], pipSize: number): (Side | null)[] {
   const out: (Side | null)[] = new Array(prices.length);
-  for (let i = 0; i < prices.length; i++) out[i] = classifySide(contract, prices, i, pipSize);
+  for (let i = 0; i < prices.length; i++) {
+    // Rise/Fall compares with the previous tick, which is meaningless across a gap.
+    out[i] = gaps[i] && contract === 'risefall' ? null : classifySide(contract, prices, i, pipSize);
+  }
+  return out;
+}
+
+function findGaps(times: number[]): boolean[] {
+  const out: boolean[] = new Array(times.length);
+  for (let i = 0; i < times.length; i++) out[i] = gapBefore(times, i);
   return out;
 }
 
@@ -167,13 +188,15 @@ export function runAutoScan(markets: MarketData[], o: AutoScanOptions): AutoScan
     const split = Math.floor(m.prices.length * (1 - holdout));
     const trainPrices = m.prices.slice(0, split);
     const testPrices = m.prices.slice(split);
+    const trainGaps = findGaps(m.times.slice(0, split));
+    const testGaps = findGaps(m.times.slice(split));
     for (const contract of o.contracts) {
-      const trainSides = classifyAll(contract, trainPrices, m.pipSize);
-      const testSides = classifyAll(contract, testPrices, m.pipSize);
+      const trainSides = classifyAll(contract, trainPrices, trainGaps, m.pipSize);
+      const testSides = classifyAll(contract, testPrices, testGaps, m.pipSize);
       for (let L = Math.floor(o.streakMin); L <= Math.floor(o.streakMax); L++) {
         for (const direction of o.directions) {
-          const tr = countRule(trainSides, contract, L, direction);
-          const te = countRule(testSides, contract, L, direction);
+          const tr = countRule(trainSides, trainGaps, contract, L, direction);
+          const te = countRule(testSides, testGaps, contract, L, direction);
           const train = stats(tr.trades, tr.wins, breakEven);
           const test = stats(te.trades, te.wins, breakEven);
           let failReason = '';
