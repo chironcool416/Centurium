@@ -188,9 +188,18 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
             shouldStop: () => !runningRef.current,
             onProgress: (got, want) => setProgress({ index: i + 1, total: s.markets.length, name, got, want }),
           });
-          if (h && h.prices.length > 100) data.push({ symbol, name, pipSize, prices: h.prices });
-        } catch {
-          addLog('error', `Could not load ticks for ${name}; skipped it this scan.`);
+          const got = h?.prices.length ?? 0;
+          if (!runningRef.current) return null;
+          if (got > 100) {
+            data.push({ symbol, name, pipSize, prices: h!.prices });
+            if (got < s.ticksPerMarket * 0.9) {
+              addLog('error', `${name}: Deriv only sent ${got.toLocaleString()} of ${s.ticksPerMarket.toLocaleString()} ticks.`);
+            }
+          } else {
+            addLog('error', `${name}: no tick history came back; skipped it this scan.`);
+          }
+        } catch (e) {
+          addLog('error', `Could not load ticks for ${name} (${e instanceof Error ? e.message : 'error'}); skipped it this scan.`);
         }
       }
       if (!runningRef.current) return null;
@@ -198,6 +207,10 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
         addLog('error', 'Could not load any market data.');
         return null;
       }
+      addLog(
+        'info',
+        `Scan ${n}: loaded ${data.map((d) => `${d.name.replace('Volatility ', 'Vol ').replace(' Index', '')} ${d.prices.length.toLocaleString()}`).join(', ')} ticks.`
+      );
       const result = runAutoScan(data, {
         contracts: s.contracts,
         streakMin: s.streakMin,
