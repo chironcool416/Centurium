@@ -1,0 +1,429 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import { Radar, Play, Square, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { cn } from '@/lib/utils';
+import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
+import { CONTRACT_LABELS, MIN_STAKE, type BacktestContract, type BacktestDirection, type StakeMode } from '@/lib/backtest';
+import { countCombos, describeCombo, MIN_TRAIN_TRADES, MIN_TEST_TRADES } from '@/lib/auto-scan';
+import { useAutoTrader, type AutoSettings } from '@/hooks/use-auto-trader';
+import type { ActiveSymbol, DerivWS } from '@deriv/core';
+
+const STORAGE_KEY = 'centurium:auto-settings';
+const MARKETS = ['R_10', 'R_25', 'R_50', 'R_75', 'R_100'];
+const CONTRACTS: BacktestContract[] = ['evenodd', 'overunder', 'risefall'];
+const TICK_OPTIONS = [10000, 20000, 50000, 100000];
+const HOLDOUT_OPTIONS = [0.2, 0.3, 0.4];
+
+interface Saved {
+  markets: string[];
+  contracts: BacktestContract[];
+  directions: BacktestDirection[];
+  streakMin: string;
+  streakMax: string;
+  ticksPerMarket: number;
+  holdout: number;
+  rescanMinutes: string;
+  payoutPct: string;
+  stake: string;
+  stakeMode: StakeMode;
+  multiplier: string;
+  maxSteps: string;
+  takeProfit: string;
+  stopLoss: string;
+  tradesBeforeRescan: string;
+}
+
+const DEFAULTS: Saved = {
+  markets: MARKETS,
+  contracts: CONTRACTS,
+  directions: ['opposite', 'same'],
+  streakMin: '3',
+  streakMax: '9',
+  ticksPerMarket: 50000,
+  holdout: 0.3,
+  rescanMinutes: '15',
+  payoutPct: '95.4',
+  stake: '0.35',
+  stakeMode: 'flat',
+  multiplier: '2.1',
+  maxSteps: '0',
+  takeProfit: '1',
+  stopLoss: '3',
+  tradesBeforeRescan: '20',
+};
+
+interface AutoTraderViewProps {
+  ws: DerivWS | null;
+  isConnected: boolean;
+  isAuthenticated: boolean;
+  accountType: 'demo' | 'real' | null;
+  balance: number | null;
+  currency: string;
+  symbols: ActiveSymbol[];
+}
+
+const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
+const shortName = (code: string) => (SYMBOL_DISPLAY_NAMES[code] || code).replace(' Index', '').replace('Volatility', 'Vol');
+
+function Chip({ on, onClick, disabled, children }: { on: boolean; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={cn(
+        'rounded-full border px-3 py-1 text-xs font-semibold transition-colors disabled:opacity-50',
+        on ? 'border-primary bg-primary/20 text-primary' : 'border-border bg-background/40 text-muted-foreground hover:text-foreground'
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, balance, currency, symbols }: AutoTraderViewProps) {
+  const [cfg, setCfg] = useState<Saved>(DEFAULTS);
+  const [restored, setRestored] = useState(false);
+  const [allowReal, setAllowReal] = useState(false);
+  const [confirmingReal, setConfirmingReal] = useState(false);
+  const set = <K extends keyof Saved>(key: K, value: Saved[K]) => setCfg((prev) => ({ ...prev, [key]: value }));
+  const toggle = <T,>(list: T[], item: T) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) setCfg((prev) => ({ ...prev, ...(JSON.parse(raw) as Partial<Saved>) }));
+    } catch {
+      // Corrupt or unavailable storage — keep the defaults.
+    }
+    setRestored(true);
+  }, []);
+  useEffect(() => {
+    if (!restored) return;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    } catch {
+      // Non-fatal.
+    }
+  }, [restored, cfg]);
+
+  const bot = useAutoTrader({ ws, isConnected, isAuthenticated, accountType, balance, currency, symbols });
+  const busy = bot.running;
+  const isReal = accountType === 'real';
+
+  const settings = (): AutoSettings => {
+    const lo = Math.max(1, parseInt(cfg.streakMin, 10) || 3);
+    const hi = Math.max(lo, parseInt(cfg.streakMax, 10) || lo);
+    return {
+      markets: cfg.markets,
+      contracts: cfg.contracts,
+      directions: cfg.directions,
+      streakMin: lo,
+      streakMax: hi,
+      ticksPerMarket: cfg.ticksPerMarket,
+      holdout: cfg.holdout,
+      rescanMinutes: Math.max(1, parseFloat(cfg.rescanMinutes) || 15),
+      payoutPct: Math.max(1, parseFloat(cfg.payoutPct) || 95.4),
+      stake: parseFloat(cfg.stake) || 0,
+      stakeMode: cfg.stakeMode,
+      multiplier: Math.max(1, parseFloat(cfg.multiplier) || 1),
+      maxSteps: Math.max(0, parseInt(cfg.maxSteps, 10) || 0),
+      takeProfit: Math.max(0, parseFloat(cfg.takeProfit) || 0),
+      stopLoss: Math.max(0, parseFloat(cfg.stopLoss) || 0),
+      tradesBeforeRescan: Math.max(1, parseInt(cfg.tradesBeforeRescan, 10) || 20),
+      allowReal,
+    };
+  };
+
+  const combos = useMemo(() => {
+    const lo = Math.max(1, parseInt(cfg.streakMin, 10) || 3);
+    const hi = Math.max(lo, parseInt(cfg.streakMax, 10) || lo);
+    return countCombos(cfg.markets.length, { contracts: cfg.contracts, directions: cfg.directions, streakMin: lo, streakMax: hi, holdout: cfg.holdout, payoutPct: 95.4 });
+  }, [cfg]);
+
+  const scanPct = bot.progress.total
+    ? ((bot.progress.index - 1 + (bot.progress.want ? bot.progress.got / bot.progress.want : 0)) / bot.progress.total) * 100
+    : 0;
+  const mins = Math.floor(bot.countdown / 60);
+  const secs = String(bot.countdown % 60).padStart(2, '0');
+  const winRate = bot.stats.trades ? bot.stats.wins / bot.stats.trades : null;
+  const canStart = isConnected && isAuthenticated && !busy && (!isReal || allowReal);
+
+  const statusText =
+    bot.phase === 'scanning'
+      ? `Scanning ${bot.progress.name} (${bot.progress.index}/${bot.progress.total})…`
+      : bot.phase === 'waiting'
+        ? `No combination passed. Not trading. Rescanning in ${mins}:${secs}.`
+        : bot.phase === 'watching' && bot.chosen
+          ? `Watching ${bot.chosen.symbolName} for the signal…`
+          : bot.phase === 'trading'
+            ? 'Trade open, waiting for the result…'
+            : '';
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Card className="panel-glow bg-card/40 backdrop-blur-md">
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Radar className="h-5 w-5 text-primary" /> What to scan
+            <span className="ml-auto text-xs font-normal text-muted-foreground">{combos} combinations</span>
+          </CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Tests every combination on older ticks, then re-checks the best on the newest ticks it held back. It only trades a combination that passes both. If none pass, it doesn&apos;t trade.
+          </p>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Label className="w-20 text-xs uppercase text-muted-foreground">Markets</Label>
+            {MARKETS.map((m) => (
+              <Chip key={m} on={cfg.markets.includes(m)} disabled={busy} onClick={() => set('markets', toggle(cfg.markets, m))}>
+                {shortName(m)}
+              </Chip>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Label className="w-20 text-xs uppercase text-muted-foreground">Contracts</Label>
+            {CONTRACTS.map((c) => (
+              <Chip key={c} on={cfg.contracts.includes(c)} disabled={busy} onClick={() => set('contracts', toggle(cfg.contracts, c))}>
+                {CONTRACT_LABELS[c].name}
+              </Chip>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Label className="w-20 text-xs uppercase text-muted-foreground">Bet</Label>
+            <Chip on={cfg.directions.includes('opposite')} disabled={busy} onClick={() => set('directions', toggle(cfg.directions, 'opposite' as BacktestDirection))}>
+              Against the streak
+            </Chip>
+            <Chip on={cfg.directions.includes('same')} disabled={busy} onClick={() => set('directions', toggle(cfg.directions, 'same' as BacktestDirection))}>
+              With the streak
+            </Chip>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Streak from</Label>
+              <Input value={cfg.streakMin} onChange={(e) => set('streakMin', e.target.value)} inputMode="numeric" disabled={busy} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Streak to</Label>
+              <Input value={cfg.streakMax} onChange={(e) => set('streakMax', e.target.value)} inputMode="numeric" disabled={busy} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Ticks per market</Label>
+              <Select value={String(cfg.ticksPerMarket)} onValueChange={(v) => set('ticksPerMarket', Number(v))} disabled={busy}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {TICK_OPTIONS.map((n) => (
+                    <SelectItem key={n} value={String(n)}>{n.toLocaleString()}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Held back to re-check</Label>
+              <Select value={String(cfg.holdout)} onValueChange={(v) => set('holdout', Number(v))} disabled={busy}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {HOLDOUT_OPTIONS.map((h) => (
+                    <SelectItem key={h} value={String(h)}>Newest {h * 100}%</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Rescan every (min)</Label>
+              <Input value={cfg.rescanMinutes} onChange={(e) => set('rescanMinutes', e.target.value)} inputMode="decimal" disabled={busy} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Payout on a win (%)</Label>
+              <Input value={cfg.payoutPct} onChange={(e) => set('payoutPct', e.target.value)} inputMode="decimal" disabled={busy} />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {(bot.scan || bot.phase === 'scanning') && (
+        <Card className="bg-card/40 backdrop-blur-md">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center text-base">
+              Scan results
+              {bot.scanNo > 0 && <span className="ml-auto text-xs font-normal text-muted-foreground">Scan {bot.scanNo}</span>}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {bot.phase === 'scanning' && (
+              <div className="flex flex-col gap-2 rounded-lg border bg-background/40 p-3">
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Downloading {bot.progress.name}</span>
+                  <span className="font-semibold text-foreground">
+                    {bot.progress.got.toLocaleString()} / {bot.progress.want.toLocaleString()} ticks · market {bot.progress.index}/{bot.progress.total}
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-muted">
+                  <div className="h-full bg-primary transition-all" style={{ width: `${scanPct}%` }} />
+                </div>
+              </div>
+            )}
+            {bot.scan && (
+              <>
+                <div className="max-h-72 overflow-y-auto text-sm">
+                  <div className="sticky top-0 grid grid-cols-[2.4fr_1fr_1fr_1.3fr] gap-2 border-b bg-card/90 py-1.5 text-xs text-muted-foreground backdrop-blur">
+                    <span>Combination (best first)</span>
+                    <span>Older ticks</span>
+                    <span>Re-check</span>
+                    <span className="text-right">Double check</span>
+                  </div>
+                  {bot.scan.ranked.slice(0, 12).map((c) => (
+                    <div key={c.id} className="grid grid-cols-[2.4fr_1fr_1fr_1.3fr] gap-2 border-b border-border/50 py-1.5 tabular-nums">
+                      <span className="min-w-0">
+                        <span className="font-medium">{shortName(c.symbol)} · {CONTRACT_LABELS[c.contract].name}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{describeCombo(c)}</span>
+                      </span>
+                      <span>{pct(c.train.winRate)}<span className="block text-xs text-muted-foreground">{c.train.trades} signals</span></span>
+                      <span>{pct(c.test.winRate)}<span className="block text-xs text-muted-foreground">{c.test.trades} signals</span></span>
+                      <span className={cn('text-right text-xs font-semibold', c.passes ? 'text-emerald-400' : 'text-red-400')}>
+                        {c.passes ? 'Passed' : c.failReason}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Break-even {pct(bot.scan.breakEven)}. To pass, a combination needs at least {MIN_TRAIN_TRADES} signals and a z-score of {bot.scan.trainBar.toFixed(2)}+ on older ticks (the bar is raised because {bot.scan.combos} were tested), then at least {MIN_TEST_TRADES} signals and {bot.scan.testBar.toFixed(2)}+ on the held-back ticks.
+                </p>
+                {bot.scan.passed.length > 0 ? (
+                  <p className="flex items-start gap-2 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-3 text-sm font-medium text-emerald-400">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    {bot.scan.passed.length} passed. Best: {bot.scan.passed[0].symbolName}, {CONTRACT_LABELS[bot.scan.passed[0].contract].name}, {describeCombo(bot.scan.passed[0])}.
+                  </p>
+                ) : (
+                  <p className="flex items-start gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-sm font-medium text-amber-400">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    No combination passed the double check, so the bot won&apos;t trade on this scan.
+                  </p>
+                )}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card className="bg-card/40 backdrop-blur-md">
+        <CardHeader className="pb-2">
+          <CardTitle className="flex items-center gap-2 text-base">
+            Trading
+            {accountType && (
+              <span className={cn('rounded-full px-2.5 py-0.5 text-xs font-semibold', isReal ? 'bg-red-500/15 text-red-400' : 'bg-emerald-500/15 text-emerald-400')}>
+                {isReal ? 'Real account' : 'Demo account'}
+              </span>
+            )}
+            {balance !== null && <span className="ml-auto text-xs font-normal text-muted-foreground">Balance {balance.toFixed(2)} {currency}</span>}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-7">
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs uppercase text-muted-foreground">Staking</Label>
+              <Select value={cfg.stakeMode} onValueChange={(v) => set('stakeMode', v as StakeMode)} disabled={busy}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="flat">Flat</SelectItem>
+                  <SelectItem value="martingale">Martingale</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {(
+              [
+                ['Stake', 'stake', true],
+                ['Martingale ×', 'multiplier', cfg.stakeMode === 'martingale'],
+                ['Reset after losses', 'maxSteps', cfg.stakeMode === 'martingale'],
+                ['Take profit', 'takeProfit', true],
+                ['Stop loss', 'stopLoss', true],
+                ['Rescan after trades', 'tradesBeforeRescan', true],
+              ] as const
+            ).map(([label, key, enabled]) => (
+              <div key={key} className="flex flex-col gap-1">
+                <Label className="text-xs uppercase text-muted-foreground">{label}</Label>
+                <Input value={cfg[key]} onChange={(e) => set(key, e.target.value)} inputMode="decimal" disabled={busy || !enabled} />
+              </div>
+            ))}
+          </div>
+
+          {isReal && !allowReal && (
+            <div className="flex flex-col gap-2 rounded-lg border border-red-500/50 bg-red-500/10 p-3 text-sm text-red-400">
+              <p className="flex items-start gap-2 font-medium">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                You&apos;re on a real account. Auto trades only on demo (including your practice balance) unless you turn on real-account trading.
+              </p>
+              {!confirmingReal ? (
+                <Button variant="outline" size="sm" className="self-start" onClick={() => setConfirmingReal(true)}>
+                  Turn on real-account trading
+                </Button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>Auto will place trades with real money. Continue?</span>
+                  <Button variant="destructive" size="sm" onClick={() => { setAllowReal(true); setConfirmingReal(false); }}>
+                    Yes, trade real money
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setConfirmingReal(false)}>Cancel</Button>
+                </div>
+              )}
+            </div>
+          )}
+          {isReal && allowReal && (
+            <p className="flex items-center gap-2 text-xs text-red-400">
+              <ShieldAlert className="h-3.5 w-3.5" /> Real-account trading is on for this visit.
+              <button type="button" className="underline" onClick={() => setAllowReal(false)} disabled={busy}>Turn off</button>
+            </p>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Button disabled={!canStart || Number(cfg.stake) < MIN_STAKE} onClick={() => void bot.start(settings())}>
+              <Play className="mr-2 h-4 w-4" /> {busy ? 'Auto running…' : 'Start auto'}
+            </Button>
+            <Button variant="destructive" disabled={!busy} onClick={bot.stop}>
+              <Square className="mr-2 h-4 w-4" /> Stop
+            </Button>
+          </div>
+          {!isAuthenticated && <p className="text-xs text-muted-foreground">Log in to trade. You can still use the Manual test tab without an account.</p>}
+          {statusText && <p className="rounded-lg border bg-background/40 p-3 text-sm font-medium">{statusText}</p>}
+
+          <div className="grid grid-cols-2 gap-2 text-center text-sm sm:grid-cols-4">
+            <div className="rounded-lg border bg-background/40 p-2"><div className="text-xs text-muted-foreground">Trades</div><b>{bot.stats.trades}</b></div>
+            <div className="rounded-lg border bg-background/40 p-2"><div className="text-xs text-muted-foreground">Win rate</div><b>{winRate === null ? '—' : pct(winRate)}</b></div>
+            <div className="rounded-lg border bg-background/40 p-2">
+              <div className="text-xs text-muted-foreground">P/L</div>
+              <b className={bot.stats.profit >= 0 ? 'text-emerald-400' : 'text-red-400'}>{bot.stats.profit.toFixed(2)} {currency}</b>
+            </div>
+            <div className="rounded-lg border bg-background/40 p-2">
+              <div className="text-xs text-muted-foreground">Watching</div>
+              <b className="text-xs">{bot.chosen ? `${shortName(bot.chosen.symbol)} · ${CONTRACT_LABELS[bot.chosen.contract].name} · ${bot.chosen.streak}` : 'Nothing yet'}</b>
+            </div>
+          </div>
+
+          {bot.log.length > 0 && (
+            <div className="max-h-56 overflow-y-auto rounded-lg border bg-background/40 p-2 text-xs">
+              {bot.log.map((l) => (
+                <div
+                  key={l.id}
+                  className={cn(
+                    l.kind === 'win' && 'text-emerald-400',
+                    l.kind === 'loss' && 'text-red-400',
+                    l.kind === 'error' && 'text-amber-400',
+                    l.kind === 'pass' && 'text-sky-400'
+                  )}
+                >
+                  {new Date(l.time).toLocaleTimeString()} — {l.text}
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
