@@ -14,6 +14,10 @@ import { getLastDigit } from '@/lib/digit-stats';
  * A trade placed after signal tick i settles the way Deriv settles a 1-tick
  * contract bought right after that tick: digit contracts on tick i+1, and
  * Rise/Fall on tick i+2 vs its entry spot, tick i+1.
+ *
+ * Saved history can have gaps (days when nothing was downloaded). A streak
+ * never runs across a gap, and a signal whose result would land after a gap
+ * is skipped.
  */
 
 export type BacktestContract = 'evenodd' | 'overunder' | 'risefall';
@@ -116,6 +120,20 @@ function downsample(values: number[], max: number): number[] {
   return out;
 }
 
+/** Seconds between two ticks that count as missing data rather than the next tick. */
+export const GAP_SECONDS = 30;
+
+/** True if there is missing data between tick i-1 and tick i. */
+export function gapBefore(times: number[], i: number): boolean {
+  return i > 0 && times.length > i && times[i] - times[i - 1] > GAP_SECONDS;
+}
+
+/** True if any gap falls between tick `from` (exclusive) and tick `to` (inclusive). */
+export function gapBetween(times: number[], from: number, to: number): boolean {
+  for (let j = from + 1; j <= to; j++) if (gapBefore(times, j)) return true;
+  return false;
+}
+
 /** Index of the tick that decides a trade placed after signal tick i. */
 export function outcomeIndex(contract: BacktestContract, i: number): number {
   return contract === 'risefall' ? i + 2 : i + 1;
@@ -151,7 +169,13 @@ export function runBacktest(
   let runLen = 0;
 
   for (let i = 0; outcomeIndex(s.contract, i) < prices.length; i++) {
-    const side = classifySide(s.contract, prices, i, pipSize);
+    const gap = gapBefore(times, i);
+    if (gap) {
+      runSide = null;
+      runLen = 0;
+    }
+    // Rise/Fall compares with the previous tick, which is meaningless across a gap.
+    const side = gap && s.contract === 'risefall' ? null : classifySide(s.contract, prices, i, pipSize);
     if (side === null) {
       runSide = null;
       runLen = 0;
@@ -165,6 +189,7 @@ export function runBacktest(
 
     const signal = s.continueWhileStreak ? runLen >= L : runLen === L;
     if (!signal) continue;
+    if (gapBetween(times, i, outcomeIndex(s.contract, i))) continue;
 
     if (balance < MIN_STAKE) {
       busted ??= wins + losses;
