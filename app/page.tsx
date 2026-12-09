@@ -3,7 +3,8 @@
 /**
  * Public homepage. Simple welcome screen with entry points into the
  * functional apps (Digits manual trading, the Operations/analysis view,
- * the Minerva automated bot, the AI Scanner, and the Even/Odd bot).
+ * the Minerva automated bot, the AI Scanner, the Even/Odd bot, and the
+ * Backtest page for testing a rule on real past ticks).
  * Doesn't require auth — Header shows Log in / Sign up until the user
  * authenticates from inside one of the apps.
  */
@@ -11,7 +12,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Localize } from '@deriv-com/translations';
-import { LineChart, Zap, Shield, Radar, Binary } from 'lucide-react';
+import { LineChart, Zap, Shield, Radar, Binary, FlaskConical } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Header } from '@/components/custom/header';
@@ -30,7 +31,7 @@ function resolveAppName(): string {
   return process.env.NEXT_PUBLIC_DERIV_APP_NAME?.trim() || 'Deriv Trading';
 }
 
-type HomeCardKey = 'digits' | 'robot' | 'minerva' | 'scanner' | 'evenodd';
+type HomeCardKey = 'digits' | 'robot' | 'minerva' | 'scanner' | 'evenodd' | 'backtest';
 
 /**
  * Premium hover micro-interaction for the two entry cards below.
@@ -110,6 +111,7 @@ export default function HomePage() {
   const minervaCard = getHomeCardProps('minerva');
   const scannerCard = getHomeCardProps('scanner');
   const evenOddCard = getHomeCardProps('evenodd');
+  const backtestCard = getHomeCardProps('backtest');
 
   // The intro splash sits on top of the page for ~5s before fading out, but
   // these cards mount immediately underneath it. Without this gate, the
@@ -166,7 +168,7 @@ export default function HomePage() {
             <Localize i18n_default_text="Trade digit contracts manually, or open the analysis view to track live ticks and place trades from one panel." />
           </p>
 
-          <div className="mt-10 grid w-full max-w-7xl gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          <div className="mt-10 grid w-full max-w-7xl gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div style={panelEntranceStyle(0)}>
             <Card
               className={`panel-glow bg-card/30 backdrop-blur-md text-left ${digitsCard.className}`}
@@ -326,6 +328,39 @@ export default function HomePage() {
                 >
                   <Link href="/evenodd">
                     <Localize i18n_default_text="Open Even/Odd" />
+                  </Link>
+                </Button>
+              </CardContent>
+            </Card>
+            </div>
+
+            <div style={panelEntranceStyle(650)}>
+            <Card
+              className={`panel-glow bg-card/30 backdrop-blur-md text-left ${backtestCard.className}`}
+              style={backtestCard.style}
+              onMouseEnter={backtestCard.onMouseEnter}
+              onMouseLeave={backtestCard.onMouseLeave}
+              onFocus={backtestCard.onFocus}
+              onBlur={backtestCard.onBlur}
+            >
+              <div aria-hidden className={backtestCard.overlayClassName} />
+              <CardContent className="flex flex-col gap-3 pt-6">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/15 text-primary">
+                  <FlaskConical className="h-5 w-5" />
+                </div>
+                <h2 className="text-base font-semibold text-foreground">
+                  <Localize i18n_default_text="Backtest" />
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  <Localize i18n_default_text="Test a streak rule on real past ticks — win rate, profit after payout and the worst losing run — before you risk money on it." />
+                </p>
+                <Button
+                  asChild
+                  variant="outline"
+                  className="mt-1 w-full hover:border-primary hover:bg-primary hover:text-primary-foreground"
+                >
+                  <Link href="/backtest">
+                    <Localize i18n_default_text="Open Backtest" />
                   </Link>
                 </Button>
               </CardContent>
