@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DerivWS } from '@deriv/core';
 import { runBacktest, type BacktestResult, type BacktestSettings } from '@/lib/backtest';
-import { fetchTickHistory } from '@/lib/tick-history';
+import { loadHistory } from '@/lib/tick-history';
 
 /**
- * Backtest page data. Downloads real past ticks for one market from Deriv's
- * tick history (5,000 per request, paging backwards in time), keeps them in
- * memory, and replays a rule over them with runBacktest(). Changing only the
- * rule or staking reuses the ticks already downloaded. Places no trades.
+ * Backtest page data. Loads real past ticks for one market (Deriv's last 24
+ * hours merged with the history saved in this browser, see
+ * lib/tick-history.ts), keeps them in memory, and replays a rule over them
+ * with runBacktest(). Changing only the rule or staking reuses the ticks
+ * already loaded. Places no trades.
  */
 
 export type BacktestPhase = 'idle' | 'loading' | 'done' | 'error';
@@ -27,7 +28,7 @@ interface Params {
 
 export function useBacktest({ ws, isConnected }: Params) {
   const [phase, setPhase] = useState<BacktestPhase>('idle');
-  const [loaded, setLoaded] = useState({ got: 0, want: 0 });
+  const [loaded, setLoaded] = useState({ fresh: 0 });
   const [result, setResult] = useState<BacktestResult | null>(null);
   const [error, setError] = useState('');
   const cacheRef = useRef<TickCache | null>(null);
@@ -42,14 +43,15 @@ export function useBacktest({ ws, isConnected }: Params) {
   );
 
   const fetchTicks = useCallback(
-    async (symbol: string, count: number): Promise<{ prices: number[]; times: number[] } | null> => {
+    async (symbol: string, hours: number): Promise<{ prices: number[]; times: number[] } | null> => {
       if (!ws) return null;
-      const key = `${symbol}:${count}`;
+      const key = `${symbol}:${hours}`;
       if (cacheRef.current?.key === key) return cacheRef.current;
 
-      const history = await fetchTickHistory(ws, symbol, count, {
+      setLoaded({ fresh: 0 });
+      const history = await loadHistory(ws, symbol, hours, {
         shouldStop: () => abortRef.current,
-        onProgress: (got, want) => setLoaded({ got, want }),
+        onProgress: (fresh) => setLoaded({ fresh }),
       });
       if (!history) return null;
       const { prices, times } = history;
@@ -61,7 +63,7 @@ export function useBacktest({ ws, isConnected }: Params) {
   );
 
   const run = useCallback(
-    async (symbol: string, pipSize: number, count: number, settings: BacktestSettings) => {
+    async (symbol: string, pipSize: number, hours: number, settings: BacktestSettings) => {
       if (busyRef.current) return;
       if (!ws || !isConnected) {
         setError('Not connected to Deriv yet. Wait a moment and try again.');
@@ -73,7 +75,7 @@ export function useBacktest({ ws, isConnected }: Params) {
       setError('');
       setPhase('loading');
       try {
-        const data = await fetchTicks(symbol, count);
+        const data = await fetchTicks(symbol, hours);
         if (!data) {
           setPhase('idle');
           return;

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ActiveSymbol, DerivWS } from '@deriv/core';
 import { getLastDigit, pipSizeFromPip } from '@/lib/digit-stats';
 import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
-import { fetchTickHistory } from '@/lib/tick-history';
+import { loadHistory } from '@/lib/tick-history';
 import { CONTRACT_LABELS, MIN_STAKE, type BacktestContract, type BacktestDirection, type Side, type StakeMode } from '@/lib/backtest';
 import {
   runAutoScan,
@@ -44,7 +44,8 @@ export interface AutoSettings {
   streakMin: number;
   streakMax: number;
   directions: BacktestDirection[];
-  ticksPerMarket: number;
+  /** Hours of history to scan (Deriv's last 24 hours plus any saved history). */
+  historyHours: number;
   holdout: number;
   rescanMinutes: number;
   payoutPct: number;
@@ -95,7 +96,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, balance, currency, symbols }: Params) {
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<AutoPhase>('idle');
-  const [progress, setProgress] = useState({ index: 0, total: 0, name: '', got: 0, want: 0 });
+  const [progress, setProgress] = useState({ index: 0, total: 0, name: '', fresh: 0 });
   const [scan, setScan] = useState<AutoScanResult | null>(null);
   const [scanNo, setScanNo] = useState(0);
   const [chosen, setChosen] = useState<ComboResult | null>(null);
@@ -182,19 +183,16 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
         if (!runningRef.current) return null;
         const symbol = s.markets[i];
         const { name, pipSize } = marketInfo(symbol);
-        setProgress({ index: i + 1, total: s.markets.length, name, got: 0, want: s.ticksPerMarket });
+        setProgress({ index: i + 1, total: s.markets.length, name, fresh: 0 });
         try {
-          const h = await fetchTickHistory(ws, symbol, s.ticksPerMarket, {
+          const h = await loadHistory(ws, symbol, s.historyHours, {
             shouldStop: () => !runningRef.current,
-            onProgress: (got, want) => setProgress({ index: i + 1, total: s.markets.length, name, got, want }),
+            onProgress: (fresh) => setProgress({ index: i + 1, total: s.markets.length, name, fresh }),
           });
           const got = h?.prices.length ?? 0;
           if (!runningRef.current) return null;
           if (got > 100) {
-            data.push({ symbol, name, pipSize, prices: h!.prices });
-            if (got < s.ticksPerMarket * 0.9) {
-              addLog('error', `${name}: Deriv only sent ${got.toLocaleString()} of ${s.ticksPerMarket.toLocaleString()} ticks.`);
-            }
+            data.push({ symbol, name, pipSize, prices: h!.prices, times: h!.times });
           } else {
             addLog('error', `${name}: no tick history came back; skipped it this scan.`);
           }
@@ -207,10 +205,20 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
         addLog('error', 'Could not load any market data.');
         return null;
       }
+      const days = (d: MarketData) => (d.times[d.times.length - 1] - d.times[0]) / 86400;
       addLog(
         'info',
-        `Scan ${n}: loaded ${data.map((d) => `${d.name.replace('Volatility ', 'Vol ').replace(' Index', '')} ${d.prices.length.toLocaleString()}`).join(', ')} ticks.`
+        `Scan ${n}: loaded ${data
+          .map((d) => `${d.name.replace('Volatility ', 'Vol ').replace(' Index', '')} ${d.prices.length.toLocaleString()} ticks (${days(d).toFixed(1)} days)`)
+          .join(', ')}.`
       );
+      const shortest = Math.min(...data.map(days));
+      if (s.historyHours > 24 && shortest * 24 < s.historyHours * 0.9) {
+        addLog(
+          'info',
+          `Saved history covers ${shortest.toFixed(1)} of ${(s.historyHours / 24).toFixed(0)} days so far. It grows each day Centurium runs a scan.`
+        );
+      }
       const result = runAutoScan(data, {
         contracts: s.contracts,
         streakMin: s.streakMin,
