@@ -11,7 +11,9 @@ import { getLastDigit } from '@/lib/digit-stats';
  *   risefall  — A = price rose vs the previous tick, B = it fell (an unchanged
  *               tick is neither: it breaks the streak and loses both sides)
  *
- * A trade placed after tick i is settled on tick i+1.
+ * A trade placed after signal tick i settles the way Deriv settles a 1-tick
+ * contract bought right after that tick: digit contracts on tick i+1, and
+ * Rise/Fall on tick i+2 vs its entry spot, tick i+1.
  */
 
 export type BacktestContract = 'evenodd' | 'overunder' | 'risefall';
@@ -92,7 +94,8 @@ export interface BacktestResult {
 const MAX_RECENT = 60;
 const MAX_CURVE_POINTS = 400;
 
-function classify(contract: BacktestContract, prices: number[], i: number, pipSize: number): Side | null {
+/** Side of tick i for a contract (null = an unchanged tick for Rise/Fall). */
+export function classifySide(contract: BacktestContract, prices: number[], i: number, pipSize: number): Side | null {
   if (contract === 'risefall') {
     if (i === 0) return null;
     const diff = Number((prices[i] - prices[i - 1]).toFixed(pipSize));
@@ -111,6 +114,11 @@ function downsample(values: number[], max: number): number[] {
   const step = (values.length - 1) / (max - 1);
   for (let i = 0; i < max; i++) out.push(values[Math.round(i * step)]);
   return out;
+}
+
+/** Index of the tick that decides a trade placed after signal tick i. */
+export function outcomeIndex(contract: BacktestContract, i: number): number {
+  return contract === 'risefall' ? i + 2 : i + 1;
 }
 
 const round2 = (x: number) => Math.round(x * 100) / 100;
@@ -142,8 +150,8 @@ export function runBacktest(
   let runSide: Side | null = null;
   let runLen = 0;
 
-  for (let i = 0; i < prices.length - 1; i++) {
-    const side = classify(s.contract, prices, i, pipSize);
+  for (let i = 0; outcomeIndex(s.contract, i) < prices.length; i++) {
+    const side = classifySide(s.contract, prices, i, pipSize);
     if (side === null) {
       runSide = null;
       runLen = 0;
@@ -164,7 +172,8 @@ export function runBacktest(
     }
 
     const bet: Side = s.direction === 'same' ? side : side === 'A' ? 'B' : 'A';
-    const outcome = classify(s.contract, prices, i + 1, pipSize);
+    const at = outcomeIndex(s.contract, i);
+    const outcome = classifySide(s.contract, prices, at, pipSize);
     const win = outcome === bet;
     const thisStake = round2(Math.min(stake, balance));
     const profit = win ? round2(thisStake * payout) : -thisStake;
@@ -188,11 +197,11 @@ export function runBacktest(
     curve.push(balance);
     recent.unshift({
       n: wins + losses,
-      time: times[i + 1] ?? 0,
+      time: times[at] ?? 0,
       streak: runLen,
       streakSide: side,
       bet,
-      outcomeDigit: s.contract === 'risefall' ? null : getLastDigit(prices[i + 1], pipSize),
+      outcomeDigit: s.contract === 'risefall' ? null : getLastDigit(prices[at], pipSize),
       win,
       stake: thisStake,
       profit,

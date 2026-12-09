@@ -21,6 +21,8 @@ export default function BacktestPage() {
 
   const isAuthenticated = authState === 'authenticated';
   const currency = activeAccount?.currency ?? 'USD';
+  const balance = isAuthenticated && activeAccount ? Number(activeAccount.balance) : null;
+  const accountType = isAuthenticated && activeAccount ? activeAccount.account_type : null;
 
   return (
     <main className="relative flex flex-col bg-background/30 max-lg:h-dvh max-lg:overflow-y-auto lg:min-h-dvh">
@@ -43,7 +45,15 @@ export default function BacktestPage() {
       />
       <div className={isAuthenticated ? 'h-[76px] shrink-0' : 'h-[66px] shrink-0'} />
       <div className="flex-1 pb-16">
-        <BacktestView ws={ws} isConnected={trading.isConnected} symbols={trading.symbols} currency={currency} />
+        <BacktestView
+          ws={ws}
+          isConnected={trading.isConnected}
+          symbols={trading.symbols}
+          currency={currency}
+          isAuthenticated={isAuthenticated}
+          accountType={accountType}
+          balance={balance}
+        />
       </div>
       <div className="fixed bottom-0 left-0 right-0 py-2 text-center bg-background/80 backdrop-blur-sm">
         <Footer />

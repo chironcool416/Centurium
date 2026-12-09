@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DerivWS, TicksHistoryResponse } from '@deriv/core';
+import type { DerivWS } from '@deriv/core';
 import { runBacktest, type BacktestResult, type BacktestSettings } from '@/lib/backtest';
+import { fetchTickHistory } from '@/lib/tick-history';
 
 /**
  * Backtest page data. Downloads real past ticks for one market from Deriv's
@@ -10,8 +11,6 @@ import { runBacktest, type BacktestResult, type BacktestSettings } from '@/lib/b
  * memory, and replays a rule over them with runBacktest(). Changing only the
  * rule or staking reuses the ticks already downloaded. Places no trades.
  */
-
-const PAGE_SIZE = 5000;
 
 export type BacktestPhase = 'idle' | 'loading' | 'done' | 'error';
 
@@ -48,39 +47,12 @@ export function useBacktest({ ws, isConnected }: Params) {
       const key = `${symbol}:${count}`;
       if (cacheRef.current?.key === key) return cacheRef.current;
 
-      // Pages arrive newest-first; each is oldest→newest inside.
-      const pages: { prices: number[]; times: number[] }[] = [];
-      let got = 0;
-      let end: number | 'latest' = 'latest';
-      setLoaded({ got: 0, want: count });
-
-      while (got < count) {
-        if (abortRef.current) return null;
-        const asked = Math.min(PAGE_SIZE, count - got);
-        const res: TicksHistoryResponse = await ws.send<TicksHistoryResponse>({
-          ticks_history: symbol,
-          end,
-          count: asked,
-          style: 'ticks',
-        });
-        const prices = res.history?.prices ?? [];
-        const times = res.history?.times ?? [];
-        if (prices.length === 0) break;
-        pages.push({ prices, times });
-        got += prices.length;
-        setLoaded({ got: Math.min(got, count), want: count });
-        const oldest = times[0];
-        // Fewer ticks than asked means we've reached the start of the history.
-        if (!oldest || prices.length < asked) break;
-        end = oldest - 1;
-      }
-
-      const prices: number[] = [];
-      const times: number[] = [];
-      for (let p = pages.length - 1; p >= 0; p--) {
-        prices.push(...pages[p].prices);
-        times.push(...pages[p].times);
-      }
+      const history = await fetchTickHistory(ws, symbol, count, {
+        shouldStop: () => abortRef.current,
+        onProgress: (got, want) => setLoaded({ got, want }),
+      });
+      if (!history) return null;
+      const { prices, times } = history;
       const data = { key, prices, times };
       cacheRef.current = data;
       return data;
