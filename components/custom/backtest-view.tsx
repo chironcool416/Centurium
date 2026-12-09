@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { pipSizeFromPip } from '@/lib/digit-stats';
 import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
 import { useBacktest } from '@/hooks/use-backtest';
+import { AutoTraderView } from '@/components/custom/auto-trader-view';
 import {
   CONTRACT_LABELS,
   STREAK_WORDS,
@@ -64,7 +65,12 @@ interface BacktestViewProps {
   isConnected: boolean;
   symbols: ActiveSymbol[];
   currency: string;
+  isAuthenticated: boolean;
+  accountType: 'demo' | 'real' | null;
+  balance: number | null;
 }
+
+type Tab = 'manual' | 'auto';
 
 const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
 const money = (x: number, currency: string) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)} ${currency}`;
@@ -74,7 +80,8 @@ function symbolName(code: string, symbols: ActiveSymbol[]): string {
   return s?.underlying_symbol_name || SYMBOL_DISPLAY_NAMES[code] || code;
 }
 
-export function BacktestView({ ws, isConnected, symbols, currency }: BacktestViewProps) {
+export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticated, accountType, balance }: BacktestViewProps) {
+  const [tab, setTab] = useState<Tab>('manual');
   const [cfg, setCfg] = useState<SavedSettings>(DEFAULTS);
   const [restored, setRestored] = useState(false);
   const set = <K extends keyof SavedSettings>(key: K, value: SavedSettings[K]) =>
@@ -132,6 +139,23 @@ export function BacktestView({ ws, isConnected, symbols, currency }: BacktestVie
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-6">
+      <ToggleGroup
+        type="single"
+        value={tab}
+        onValueChange={(v) => v && setTab(v as Tab)}
+        className="self-start rounded-full bg-muted/60 p-1"
+      >
+        <ToggleGroupItem value="manual" className="rounded-full px-4 text-xs font-semibold data-[state=on]:bg-primary data-[state=on]:text-primary-foreground">
+          Manual test
+        </ToggleGroupItem>
+        <ToggleGroupItem value="auto" className="rounded-full px-4 text-xs font-semibold data-[state=on]:bg-primary data-[state=on]:text-primary-foreground">
+          Auto scan and trade
+        </ToggleGroupItem>
+      </ToggleGroup>
+
+      {/* Both tabs stay mounted so a running Auto session survives switching tabs. */}
+      <div className={cn(tab === 'auto' && 'hidden')}>
+      <div className="flex flex-col gap-4">
       <Card className="panel-glow bg-card/40 backdrop-blur-md">
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-lg">
@@ -289,6 +313,20 @@ export function BacktestView({ ws, isConnected, symbols, currency }: BacktestVie
       </Card>
 
       {r && <BacktestResults r={r} currency={currency} symbol={symbolName(cfg.symbol, symbols)} />}
+      </div>
+      </div>
+
+      <div className={cn(tab === 'manual' && 'hidden')}>
+        <AutoTraderView
+          ws={ws}
+          isConnected={isConnected}
+          isAuthenticated={isAuthenticated}
+          accountType={accountType}
+          balance={balance}
+          currency={currency}
+          symbols={symbols}
+        />
+      </div>
     </div>
   );
 }
