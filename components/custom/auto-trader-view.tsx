@@ -44,6 +44,7 @@ interface Saved {
   tradesBeforeRescan: string;
   tradeMode: 'once' | 'untilTp';
   nearStopLoss: 'stop' | 'shrink';
+  practiceForce: boolean;
 }
 
 const DEFAULTS: Saved = {
@@ -65,6 +66,7 @@ const DEFAULTS: Saved = {
   tradesBeforeRescan: '20',
   tradeMode: 'once',
   nearStopLoss: 'stop',
+  practiceForce: false,
 };
 
 interface AutoTraderViewProps {
@@ -164,6 +166,7 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
       tradesBeforeRescan: Math.max(1, parseInt(cfg.tradesBeforeRescan, 10) || 20),
       tradeMode: cfg.tradeMode,
       nearStopLoss: cfg.nearStopLoss,
+      practiceForce: cfg.practiceForce,
       allowReal,
     };
   };
@@ -186,7 +189,7 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
       : bot.phase === 'waiting'
         ? `No combination passed. Not trading. Rescanning in ${mins}:${secs}.`
         : bot.phase === 'watching' && bot.chosen
-          ? `Watching ${bot.chosen.symbolName} for the signal…`
+          ? `${bot.practiceActive ? 'Practice mode: ' : ''}Watching ${bot.chosen.symbolName} for the signal…`
           : bot.phase === 'trading'
             ? 'Trade open, waiting for the result…'
             : '';
@@ -426,6 +429,30 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
             </div>
           </div>
 
+          <label
+            className={cn(
+              'flex items-start gap-2 rounded-lg border p-3 text-sm',
+              cfg.practiceForce && !isReal ? 'border-amber-500/50 bg-amber-500/10 text-amber-400' : 'bg-background/40 text-muted-foreground',
+              isReal && 'opacity-60'
+            )}
+          >
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+              checked={cfg.practiceForce && !isReal}
+              onChange={(e) => set('practiceForce', e.target.checked)}
+              disabled={busy || isReal}
+            />
+            <span>
+              <span className="font-semibold">Practice: trade the top-ranked setup even if it failed</span>
+              <span className="block text-xs">
+                {isReal
+                  ? 'Only available on a demo account.'
+                  : 'Demo only. When nothing passes the double check, the bot trades the best-looking setup anyway so you can watch signals, martingale, take profit and stop loss in action. These trades have no proven edge; expect them to lose slowly over time.'}
+              </span>
+            </span>
+          </label>
+
           {isReal && !allowReal && (
             <div className="flex flex-col gap-2 rounded-lg border border-red-500/50 bg-red-500/10 p-3 text-sm text-red-400">
               <p className="flex items-start gap-2 font-medium">
@@ -474,7 +501,10 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
             </div>
             <div className="rounded-lg border bg-background/40 p-2">
               <div className="text-xs text-muted-foreground">Watching</div>
-              <b className="text-xs">{bot.chosen ? `${shortName(bot.chosen.symbol)} · ${CONTRACT_LABELS[bot.chosen.contract].name} · ${bot.chosen.streak}` : 'Nothing yet'}</b>
+              <b className="text-xs">
+                {bot.chosen ? `${shortName(bot.chosen.symbol)} · ${CONTRACT_LABELS[bot.chosen.contract].name} · ${bot.chosen.streak}` : 'Nothing yet'}
+              </b>
+              {bot.chosen && bot.practiceActive && <div className="text-[11px] font-semibold text-amber-400">Practice · not proven</div>}
             </div>
           </div>
 
