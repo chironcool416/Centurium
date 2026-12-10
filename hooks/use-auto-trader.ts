@@ -9,6 +9,7 @@ import { CONTRACT_LABELS, MIN_STAKE, type BacktestContract, type BacktestDirecti
 import {
   runAutoScan,
   betSide,
+  MIN_TRAIN_TRADES,
   contractParams,
   describeCombo,
   type AutoScanResult,
@@ -29,7 +30,8 @@ import {
  *   Before every trade, a stake whose loss would take the session past the
  *   stop loss is either refused (session stops) or lowered to fit.
  * Trades only on a demo account (which includes the practice balance) unless
- * real-account trading is switched on.
+ * real-account trading is switched on. Practice mode (demo only) trades the
+ * top-ranked setup even when nothing passes, to watch the flow.
  */
 
 export type AutoPhase = 'idle' | 'scanning' | 'waiting' | 'watching' | 'trading';
@@ -70,6 +72,12 @@ export interface AutoSettings {
   tradeMode: 'once' | 'untilTp';
   /** When the next stake could take the session past the stop loss: stop, or lower the stake to fit. */
   nearStopLoss: 'stop' | 'shrink';
+  /**
+   * Practice mode (demo only): when nothing passes the double check, trade
+   * the top-ranked setup anyway so the whole flow can be watched. These
+   * trades have no proven edge.
+   */
+  practiceForce: boolean;
   allowReal: boolean;
 }
 
@@ -115,6 +123,8 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
   const [countdown, setCountdown] = useState(0);
   const [stats, setStats] = useState<AutoStats>(EMPTY_STATS);
   const [log, setLog] = useState<AutoLogEntry[]>([]);
+  /** True while practice mode is trading a setup that failed the double check. */
+  const [practiceActive, setPracticeActive] = useState(false);
 
   const runningRef = useRef(false);
   const waiterRef = useRef<((side: Side | null) => void) | null>(null);
@@ -443,11 +453,17 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
       if (s.stopLoss > 0 && s.stake > s.stopLoss) {
         return addLog('error', 'The stake is bigger than the stop loss. Raise the stop loss or lower the stake.');
       }
+      if (s.practiceForce && accountType !== 'demo') {
+        return addLog('error', 'Practice mode only runs on a demo account. Switch to demo, or turn practice mode off.');
+      }
 
       runningRef.current = true;
       setRunning(true);
       setStats({ ...EMPTY_STATS, nextStake: s.stake });
-      addLog('info', `Auto started on your ${accountType === 'demo' ? 'demo' : 'REAL'} account.`);
+      addLog(
+        'info',
+        `Auto started on your ${accountType === 'demo' ? 'demo' : 'REAL'} account${s.practiceForce ? ' in practice mode (trades the top-ranked setup even if it fails)' : ''}.`
+      );
       const session = { profit: 0, trades: 0, wins: 0, stake: s.stake, lossRun: 0 };
 
       let n = 0;
@@ -457,6 +473,20 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
         if (!runningRef.current) break;
         if (result && result.passed.length > 0) {
           const outcome = await tradeCombo(result.passed[0], s, session);
+          if (outcome === 'stop') break;
+          continue;
+        }
+        // Practice mode: nothing passed, so trade the best-looking setup anyway
+        // (most signals-qualified first), clearly labelled as unproven.
+        if (result && s.practiceForce && result.ranked.length > 0) {
+          const pick = result.ranked.find((r) => r.train.trades >= MIN_TRAIN_TRADES) ?? result.ranked[0];
+          addLog(
+            'error',
+            `Practice mode: nothing passed, trading the top-ranked setup anyway (no proven edge): ${pick.symbolName}, ${CONTRACT_LABELS[pick.contract].name}, ${describeCombo(pick)}. Older ticks ${(pick.train.winRate * 100).toFixed(1)}%, re-check ${(pick.test.winRate * 100).toFixed(1)}%.`
+          );
+          setPracticeActive(true);
+          const outcome = await tradeCombo(pick, s, session);
+          setPracticeActive(false);
           if (outcome === 'stop') break;
           continue;
         }
@@ -473,6 +503,7 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
       runningRef.current = false;
       waiterRef.current = null;
       setRunning(false);
+      setPracticeActive(false);
       setPhase('idle');
       setCountdown(0);
       addLog('info', 'Auto stopped.');
@@ -480,5 +511,5 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
     [ws, isConnected, isAuthenticated, accountType, runScan, tradeCombo, addLog]
   );
 
-  return { running, phase, progress, scan, scanNo, chosen, countdown, stats, log, start, stop };
+  return { running, phase, progress, scan, scanNo, chosen, countdown, stats, log, practiceActive, start, stop };
 }
