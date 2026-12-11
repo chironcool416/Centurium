@@ -30,6 +30,7 @@ import {
   type MinervaPhase,
   type MinervaTradingMode,
   type MinervaTradeType,
+  type MinervaTrade1Contract,
   type MinervaRunMode,
   type MinervaDetectionSide,
   type MinervaLogEntry,
@@ -158,6 +159,7 @@ interface SavedRobotSettings {
   raArmTimeLimitSeconds: string;
   raTradingMode: MinervaTradingMode;
   raTradeType: MinervaTradeType;
+  raTrade1Contract: MinervaTrade1Contract;
   raRunMode: MinervaRunMode;
   raTakeProfit: string;
   raStopLoss: string;
@@ -330,8 +332,19 @@ function raSideLabel(side: MinervaDetectionSide, localize: (t: string) => string
   if (side === 'under5') return localize('Under 5');
   if (side === 'over6') return localize('Over 6');
   if (side === 'under3') return localize('Under 3');
+  if (side === 'even') return localize('Even');
+  if (side === 'odd') return localize('Odd');
   return '';
 }
+
+/** Stake multiplier each Trade 1 contract switches to. Over 3 / Under 6 pay
+ *  less per win than Even/Odd, so one win needs a bigger multiplier to cover
+ *  the losses before it. The user can still type their own value; switching
+ *  the contract again resets it to that contract's default. */
+const TRADE1_DEFAULT_MULTIPLIER: Record<MinervaTrade1Contract, string> = {
+  overunder: '2.5',
+  evenodd: '2.1',
+};
 
 function getRaStatusLabel(
   phase: MinervaPhase,
@@ -404,8 +417,18 @@ function getRaLastBurstLabel(
 
 /** Small strip of the last digits seen while Minerva was on — oldest to newest,
  *  over4 (5-9) and under5 (0-4) colored differently, newest highlighted.
+ *  Under Trade 1 · Even/Odd they're colored by parity instead.
  *  Native equivalent of the extension's popup "Digit Record". */
-function RaDigitRecord({ digits, tradeType }: { digits: number[]; tradeType: MinervaTradeType }) {
+function RaDigitRecord({
+  digits,
+  tradeType,
+  trade1Contract,
+}: {
+  digits: number[];
+  tradeType: MinervaTradeType;
+  trade1Contract: MinervaTrade1Contract;
+}) {
+  const evenOdd = tradeType === 'trade1' && trade1Contract === 'evenodd';
   if (digits.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1 rounded-md bg-muted/30 p-2">
@@ -414,8 +437,11 @@ function RaDigitRecord({ digits, tradeType }: { digits: number[]; tradeType: Min
         // Trade 3 watches the wider over6/under3 split — digits 3-6 are
         // neutral there (belong to neither side), so they're shown muted
         // instead of colored either green or red.
-        const colorClass =
-          tradeType === 'trade3'
+        const colorClass = evenOdd
+          ? d % 2 === 0
+            ? 'bg-sky-500/25 text-sky-400'
+            : 'bg-amber-500/25 text-amber-400'
+          : tradeType === 'trade3'
             ? d > 6
               ? 'bg-emerald-500/25 text-emerald-400'
               : d < 3
@@ -679,6 +705,14 @@ export function MinervaView({
   // Trade 1 (original): over4 → Superior 3, under5 → Inferior 6.
   // Trade 2: over4 → Superior 4, under5 → Inferior 5.
   const [raTradeType, setRaTradeType] = useState<MinervaTradeType>('trade1');
+  // Trade 1's contract: Digit Over/Under (original) or Even/Odd. Switching
+  // it also sets the stake multiplier to that contract's default.
+  const [raTrade1Contract, setRaTrade1Contract] = useState<MinervaTrade1Contract>('overunder');
+  const changeTrade1Contract = (next: MinervaTrade1Contract) => {
+    setRaTrade1Contract(next);
+    setRaStakeMultiplier(TRADE1_DEFAULT_MULTIPLIER[next]);
+  };
+  const trade1EvenOdd = raTradeType === 'trade1' && raTrade1Contract === 'evenodd';
   // Burst (default): a win ends the burst and Minerva waits for a fresh
   // signal. Continuous: a win keeps the run going straight through to
   // Take Profit/Stop Loss, with no wait in between.
@@ -705,6 +739,7 @@ export function MinervaView({
     if (typeof saved.raArmTimeLimitSeconds === 'string') setRaArmTimeLimitSeconds(saved.raArmTimeLimitSeconds);
     if (typeof saved.raTradingMode === 'string') setRaTradingMode(saved.raTradingMode);
     if (typeof saved.raTradeType === 'string') setRaTradeType(saved.raTradeType);
+    if (typeof saved.raTrade1Contract === 'string') setRaTrade1Contract(saved.raTrade1Contract);
     if (typeof saved.raRunMode === 'string') setRaRunMode(saved.raRunMode);
     if (typeof saved.raTakeProfit === 'string') setRaTakeProfit(saved.raTakeProfit);
     if (typeof saved.raStopLoss === 'string') setRaStopLoss(saved.raStopLoss);
@@ -721,6 +756,7 @@ export function MinervaView({
     raArmTimeLimitSeconds,
     raTradingMode,
     raTradeType,
+    raTrade1Contract,
     raRunMode,
     raTakeProfit,
     raStopLoss,
@@ -940,6 +976,7 @@ export function MinervaView({
       armTimeLimitSeconds,
       tradingMode: raTradingMode,
       tradeType: raTradeType,
+      trade1Contract: raTrade1Contract,
       runMode: raRunMode,
       takeProfit: parseFloat(raTakeProfit) || 0,
       stopLoss: parseFloat(raStopLoss) || 0,
@@ -1126,7 +1163,9 @@ export function MinervaView({
                 title={
                   raTradeType === 'trade3'
                     ? localize('N consecutive same-side digits (over6 / under3) required to arm a run before confirmation starts.')
-                    : localize('N consecutive same-side digits (over4 / under5) required to arm a run before confirmation starts.')
+                    : trade1EvenOdd
+                      ? localize('N consecutive even or odd digits required to arm a run before confirmation starts.')
+                      : localize('N consecutive same-side digits (over4 / under5) required to arm a run before confirmation starts.')
                 }
               >
                 <Localize i18n_default_text="Streak Count" />
@@ -1198,11 +1237,25 @@ export function MinervaView({
               {raTradingMode === 'neutral' && (
                 <Localize i18n_default_text="Won't trade until you pick Trend or Counter." />
               )}
-              {raTradingMode !== 'neutral' && raTradeType !== 'trade3' && (
+              {raTradingMode !== 'neutral' && raTradeType === 'trade1' && !trade1EvenOdd && (
                 raTradingMode === 'trend' ? (
                   <Localize i18n_default_text="Confirmed over4 → Superior 3, confirmed under5 → Inferior 6." />
                 ) : (
                   <Localize i18n_default_text="Confirmed over4 → Inferior 6, confirmed under5 → Superior 3." />
+                )
+              )}
+              {raTradingMode !== 'neutral' && trade1EvenOdd && (
+                raTradingMode === 'trend' ? (
+                  <Localize i18n_default_text="Confirmed even run → Even, confirmed odd run → Odd." />
+                ) : (
+                  <Localize i18n_default_text="Confirmed even run → Odd, confirmed odd run → Even." />
+                )
+              )}
+              {raTradingMode !== 'neutral' && raTradeType === 'trade2' && (
+                raTradingMode === 'trend' ? (
+                  <Localize i18n_default_text="Confirmed over4 → Superior 4, confirmed under5 → Inferior 5." />
+                ) : (
+                  <Localize i18n_default_text="Confirmed over4 → Inferior 5, confirmed under5 → Superior 4." />
                 )
               )}
               {raTradingMode !== 'neutral' && raTradeType === 'trade3' && (
@@ -1237,10 +1290,40 @@ export function MinervaView({
                 <Localize i18n_default_text="Trade 3" />
               </ToggleGroupItem>
             </ToggleGroup>
+            {raTradeType === 'trade1' && (
+              <div className="space-y-1 border-l-2 border-primary/50 pl-2.5">
+                <Label className="text-[11px] font-semibold text-muted-foreground">
+                  <Localize i18n_default_text="Contract" />
+                </Label>
+                <ToggleGroup
+                  type="single"
+                  value={raTrade1Contract}
+                  onValueChange={(v) => {
+                    if (v) changeTrade1Contract(v as MinervaTrade1Contract);
+                  }}
+                  className="w-full gap-0 rounded-full bg-muted p-1"
+                >
+                  <ToggleGroupItem value="overunder" className="flex-1 rounded-full text-xs font-semibold text-foreground/70 data-[state=on]:bg-background data-[state=on]:text-primary data-[state=on]:font-bold data-[state=on]:shadow-sm hover:text-foreground">
+                    <Localize i18n_default_text="Digit Over/Under" />
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="evenodd" className="flex-1 rounded-full text-xs font-semibold text-foreground/70 data-[state=on]:bg-background data-[state=on]:text-primary data-[state=on]:font-bold data-[state=on]:shadow-sm hover:text-foreground">
+                    <Localize i18n_default_text="Even/Odd" />
+                  </ToggleGroupItem>
+                </ToggleGroup>
+                <p className="text-[11px] text-muted-foreground">
+                  {trade1EvenOdd ? (
+                    <Localize i18n_default_text="Watches even / odd digits. Stake multiplier set to 2.1 (you can still change it)." />
+                  ) : (
+                    <Localize i18n_default_text="Watches high (5-9) / low (0-4). Stake multiplier set to 2.5 (you can still change it)." />
+                  )}
+                </p>
+              </div>
+            )}
             <p className="text-[11px] text-muted-foreground">
-              {raTradeType === 'trade1' && (
+              {raTradeType === 'trade1' && !trade1EvenOdd && (
                 <Localize i18n_default_text="Over4 → Superior 3, Under5 → Inferior 6." />
               )}
+              {trade1EvenOdd && <Localize i18n_default_text="Even run → Even, Odd run → Odd (Trend)." />}
               {raTradeType === 'trade2' && (
                 <Localize i18n_default_text="Over4 → Superior 4, Under5 → Inferior 5." />
               )}
@@ -1347,7 +1430,7 @@ export function MinervaView({
                   </span>
                 )}
               </div>
-              <RaDigitRecord digits={raBot.digitRecord} tradeType={raTradeType} />
+              <RaDigitRecord digits={raBot.digitRecord} tradeType={raTradeType} trade1Contract={raTrade1Contract} />
             </div>
           )}
           </fieldset>
