@@ -6,6 +6,7 @@ import { getLastDigit, pipSizeFromPip } from '@/lib/digit-stats';
 import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
 import { loadHistory } from '@/lib/tick-history';
 import { CONTRACT_LABELS, MIN_STAKE, type BacktestContract, type BacktestDirection, type Side, type StakeMode } from '@/lib/backtest';
+import { writeHandoff, type MinervaHandoff } from '@/lib/minerva-handoff';
 import {
   runAutoScan,
   betSide,
@@ -78,6 +79,12 @@ export interface AutoSettings {
    * trades have no proven edge.
    */
   practiceForce: boolean;
+  /**
+   * Hand off to Minerva: when set (a preset name), every scan hands the top
+   * Even/Odd or Over/Under row to Minerva instead of trading here — whether
+   * or not it passed. Rise/Fall rows are skipped. Empty = off.
+   */
+  handoffPreset: string;
   allowReal: boolean;
 }
 
@@ -102,6 +109,8 @@ interface Params {
   balance: number | null;
   currency: string;
   symbols: ActiveSymbol[];
+  /** Called with the handoff once it's written; the page navigates to Minerva. */
+  onHandoff?: (h: MinervaHandoff) => void;
 }
 
 interface Tick {
@@ -113,7 +122,7 @@ interface Tick {
 const round2 = (x: number) => Math.round(x * 100) / 100;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, balance, currency, symbols }: Params) {
+export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, balance, currency, symbols, onHandoff }: Params) {
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<AutoPhase>('idle');
   const [progress, setProgress] = useState({ index: 0, total: 0, name: '', fresh: 0 });
@@ -456,6 +465,9 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
       if (s.practiceForce && accountType !== 'demo') {
         return addLog('error', 'Practice mode only runs on a demo account. Switch to demo, or turn practice mode off.');
       }
+      if (s.handoffPreset && accountType !== 'demo') {
+        return addLog('error', 'Hand off to Minerva only runs on a demo account. Switch to demo, or turn it off.');
+      }
 
       runningRef.current = true;
       setRunning(true);
@@ -467,18 +479,47 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
       const session = { profit: 0, trades: 0, wins: 0, stake: s.stake, lossRun: 0 };
 
       let n = 0;
+      let handedOff = false;
       while (runningRef.current) {
         n++;
         const result = await runScan(s, n);
         if (!runningRef.current) break;
-        if (result && result.passed.length > 0) {
+        // Hand off to Minerva: take the top tradable row (Even/Odd or
+        // Over/Under — Minerva's Trade 1 can't trade Rise/Fall), passed or not.
+        if (result && s.handoffPreset) {
+          const pick = result.ranked.find((r) => r.contract === 'evenodd' || r.contract === 'overunder');
+          if (pick) {
+            const h: MinervaHandoff = {
+              id: `${Date.now()}-${n}`,
+              createdAt: Date.now(),
+              symbol: pick.symbol,
+              symbolName: pick.symbolName,
+              contract: pick.contract === 'evenodd' ? 'evenodd' : 'overunder',
+              preset: s.handoffPreset,
+              scanNo: n,
+              trainRate: pick.train.winRate,
+              testRate: pick.test.winRate,
+            };
+            addLog(
+              'pass',
+              `Scan ${n}: top tradable row is ${pick.symbolName} · ${CONTRACT_LABELS[pick.contract].name} (${(pick.train.winRate * 100).toFixed(1)}% / ${(pick.test.winRate * 100).toFixed(1)}%). Handing off to Minerva (preset ${s.handoffPreset}, Trade 1 · ${h.contract === 'evenodd' ? 'Even/Odd' : 'Digit Over/Under'})…`
+            );
+            writeHandoff(h);
+            handedOff = true;
+            runningRef.current = false;
+            onHandoff?.(h);
+            break;
+          }
+          addLog('error', `Scan ${n}: no Even/Odd or Over/Under row to hand off. Tick one of those contracts.`);
+        }
+        if (result && !s.handoffPreset && result.passed.length > 0) {
           const outcome = await tradeCombo(result.passed[0], s, session);
           if (outcome === 'stop') break;
           continue;
         }
         // Practice mode: nothing passed, so trade the best-looking setup anyway
         // (most signals-qualified first), clearly labelled as unproven.
-        if (result && s.practiceForce && result.ranked.length > 0) {
+        if (result && !s.handoffPreset && s.practiceForce && result.ranked.length > 0) {
           const pick = result.ranked.find((r) => r.train.trades >= MIN_TRAIN_TRADES) ?? result.ranked[0];
           addLog(
             'error',
@@ -506,9 +547,9 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
       setPracticeActive(false);
       setPhase('idle');
       setCountdown(0);
-      addLog('info', 'Auto stopped.');
+      addLog('info', handedOff ? 'Opening Minerva…' : 'Auto stopped.');
     },
-    [ws, isConnected, isAuthenticated, accountType, runScan, tradeCombo, addLog]
+    [ws, isConnected, isAuthenticated, accountType, runScan, tradeCombo, addLog, onHandoff]
   );
 
   return { running, phase, progress, scan, scanNo, chosen, countdown, stats, log, practiceActive, start, stop };
