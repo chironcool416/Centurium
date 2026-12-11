@@ -144,15 +144,16 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
     onHandoff: (h) => router.push(`/minerva?symbol=${encodeURIComponent(h.symbol)}`),
   });
 
-  // Back from Minerva (take profit / stop loss): scan again automatically
-  // with the saved settings once connected and logged in.
-  const resumeRef = useRef<{ reason: string } | null>(null);
+  // Back from Minerva (take profit / stop loss): restart Auto with the saved
+  // settings once connected and logged in. The next scan keeps to the
+  // "Rescan every" setting, counted from when the last scan started.
+  const resumeRef = useRef<{ reason: string; lastScanAt: number } | null>(null);
   const [resumeNote, setResumeNote] = useState('');
   useEffect(() => {
     resumeRef.current = takeResume();
     if (resumeRef.current) {
       setResumeNote(
-        `Back from Minerva (${resumeRef.current.reason === 'take-profit' ? 'take profit' : 'stop loss'} hit). Scanning again…`
+        `Back from Minerva (${resumeRef.current.reason === 'take-profit' ? 'take profit' : 'stop loss'} hit). Next scan follows your "Rescan every" setting.`
       );
     }
   }, []);
@@ -215,8 +216,10 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
 
   useEffect(() => {
     if (!resumeRef.current || !restored || !canStart || accountType === null) return;
+    const s = settings();
+    const firstScanAt = resumeRef.current.lastScanAt + s.rescanMinutes * 60_000;
     resumeRef.current = null;
-    void bot.start(settings());
+    void bot.start(s, { firstScanAt });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restored, canStart, accountType]);
 
@@ -231,7 +234,9 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
     bot.phase === 'scanning'
       ? `Scanning ${bot.progress.name} (${bot.progress.index}/${bot.progress.total})…`
       : bot.phase === 'waiting'
-        ? `No combination passed. Not trading. Rescanning in ${mins}:${secs}.`
+        ? bot.waitReason === 'timer'
+          ? `Waiting for the rescan timer. Next scan in ${mins}:${secs}.`
+          : `No combination passed. Not trading. Rescanning in ${mins}:${secs}.`
         : bot.phase === 'watching' && bot.chosen
           ? `${bot.practiceActive ? 'Practice mode: ' : ''}Watching ${bot.chosen.symbolName} for the signal…`
           : bot.phase === 'trading'
