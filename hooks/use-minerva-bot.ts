@@ -17,5 +17,6 @@ export {
   type RaBurstOutcome as MinervaBurstOutcome,
   type RaLogEntry as MinervaLogEntry,
   type RaTradeType as MinervaTradeType,
+  type RaTrade1Contract as MinervaTrade1Contract,
   type RaRunMode as MinervaRunMode,
 } from './use-ra-bot';

@@ -26,6 +26,12 @@ import { usePhaseWatchdog, timeoutReason, type TimeoutReason } from '@/hooks/use
  * Trend trades the "natural" side that confirmed, Counter trades the
  * opposite side, Neutral never trades.
  *
+ * Trade 1 can also run on Even/Odd (`trade1Contract: 'evenodd'`): detection
+ * watches runs of even/odd last digits instead of high/low, and a confirmed
+ * run fires DIGITEVEN / DIGITODD (Trend = the parity that ran, Counter = the
+ * other). Everything else (arm/confirm, bursts, martingale, TP/SL) is the
+ * same.
+ *
  * Once a signal fires, Ra doesn't place a single trade and go back to
  * watching — it opens a "burst": it keeps repeating the same trade
  * (side/barrier fixed for the whole burst, stake following Ra's own
@@ -48,7 +54,7 @@ import { usePhaseWatchdog, timeoutReason, type TimeoutReason } from '@/hooks/use
  * outright (or a loss streak makes the next stake unaffordable).
  */
 
-export type RaSide = 'over4' | 'under5' | null;
+export type RaSide = 'over4' | 'under5' | 'even' | 'odd' | null;
 /** The side actually being watched on the digit stream for the arm/confirm
  *  streaks. For Trade 1/Trade 2 this is the same over4/under5 split as the
  *  traded side. For Trade 3 detection runs on the wider over6/under3 split
@@ -56,7 +62,7 @@ export type RaSide = 'over4' | 'under5' | null;
  *  get traded, hence its own type rather than reusing RaSide. `null` means
  *  either "no run yet" or, mid-run, a digit (3-6 under Trade 3) that
  *  belongs to neither side. */
-export type RaDetectionSide = 'over4' | 'under5' | 'over6' | 'under3' | null;
+export type RaDetectionSide = 'over4' | 'under5' | 'over6' | 'under3' | 'even' | 'odd' | null;
 export type RaTradingMode = 'trend' | 'neutral' | 'counter';
 /** Which barrier pairing a confirmed signal fires at.
  *  Trade 1 (original): over4 → Superior 3, under5 → Inferior 6.
@@ -70,9 +76,15 @@ export type RaTradingMode = 'trend' | 'neutral' | 'counter';
  *  trade-robot-view.tsx) that don't set it keep behaving exactly as
  *  Trade 1 always did. */
 export type RaTradeType = 'trade1' | 'trade2' | 'trade3';
+/** Which contract Trade 1 uses. 'overunder' (default) is the original
+ *  high/low detection firing Superior 3 / Inferior 6. 'evenodd' watches
+ *  runs of even/odd last digits instead and fires DIGITEVEN / DIGITODD:
+ *  Trend trades the parity that ran, Counter the other one. Only applies
+ *  to Trade 1; Trade 2/Trade 3 ignore it. */
+export type RaTrade1Contract = 'overunder' | 'evenodd';
 /** Barrier label shown in the log/UI for a fired trade. Trade 3 uses its
  *  own 'Superior 4' / 'Inferior 5' pair — see RaTradeType above. */
-export type RaBarrier = 'Superior 3' | 'Inferior 6' | 'Superior 6' | 'Inferior 3' | 'Superior 4' | 'Inferior 5';
+export type RaBarrier = 'Superior 3' | 'Inferior 6' | 'Superior 6' | 'Inferior 3' | 'Superior 4' | 'Inferior 5' | 'Even' | 'Odd';
 /** 'burst' (default): a win ends the current burst and Ra waits for a
  *  fresh arm/confirm signal before trading again. 'continuous': a win
  *  keeps the run going — Ra re-fires the same side immediately, with no
@@ -139,6 +151,9 @@ export interface RaBotConfig {
   /** Which barrier pairing to fire at — see RaTradeType above.
    *  Undefined/omitted behaves exactly as Trade 1 always has. */
   tradeType?: RaTradeType;
+  /** Trade 1's contract — see RaTrade1Contract. Undefined/omitted behaves
+   *  as 'overunder', so Operations (which never sets it) is unchanged. */
+  trade1Contract?: RaTrade1Contract;
   /** Take-profit for the whole run: once total P/L (across every burst)
    *  reaches this, the bot stops outright. 0 = off. */
   takeProfit: number;
@@ -184,7 +199,10 @@ interface UseRaBotParams {
 
 const DIGIT_RECORD_SIZE = 30;
 
-function sideOf(digit: number, tradeType: RaTradeType): RaDetectionSide {
+function sideOf(digit: number, tradeType: RaTradeType, trade1Contract: RaTrade1Contract = 'overunder'): RaDetectionSide {
+  if (tradeType === 'trade1' && trade1Contract === 'evenodd') {
+    return digit % 2 === 0 ? 'even' : 'odd';
+  }
   if (tradeType === 'trade3') {
     // Wider split for Trade 3 — digits 3-6 are neutral: they belong to
     // neither side, so they interrupt whichever run is in progress (via
@@ -201,7 +219,15 @@ function sideOf(digit: number, tradeType: RaTradeType): RaDetectionSide {
  *  like over4, under3 trades like under5. For Trade 1/Trade 2, detection
  *  and execution sides are already the same, so this is a no-op passthrough. */
 function naturalTradeSide(detectionSide: Exclude<RaDetectionSide, null>): Exclude<RaSide, null> {
+  if (detectionSide === 'even' || detectionSide === 'odd') return detectionSide;
   return detectionSide === 'over6' || detectionSide === 'over4' ? 'over4' : 'under5';
+}
+
+/** The other side of a traded pair (Counter mode). */
+function oppositeSide(side: Exclude<RaSide, null>): Exclude<RaSide, null> {
+  if (side === 'even') return 'odd';
+  if (side === 'odd') return 'even';
+  return side === 'over4' ? 'under5' : 'over4';
 }
 
 /** Ra's own martingale stake for a given loss streak, mirroring the
@@ -448,7 +474,8 @@ export function useRaBot({
       const raStake = raStakeFor(cfg, lossStreakRef.current);
       setStake(raStake.toFixed(2));
 
-      const contractMode: ContractMode = side === 'over4' ? 'DIGITOVER' : 'DIGITUNDER';
+      const contractMode: ContractMode =
+        side === 'even' ? 'DIGITEVEN' : side === 'odd' ? 'DIGITODD' : side === 'over4' ? 'DIGITOVER' : 'DIGITUNDER';
       // Trade 1 (default/original): over4 → Superior 3, under5 → Inferior 6.
       // Trade 2: over4 → Superior 4, under5 → Inferior 5 — same detection as
       // Trade 1, but fires the literal over4/under5 barriers.
@@ -459,7 +486,12 @@ export function useRaBot({
       const tradeType = cfg.tradeType ?? 'trade1';
       let selectedDigit: number;
       let barrier: RaBarrier;
-      if (tradeType === 'trade2') {
+      if (side === 'even' || side === 'odd') {
+        // Trade 1 · Even/Odd: no barrier is sent for these contracts, so the
+        // digit is only a placeholder that keeps the repeat-fire key stable.
+        selectedDigit = 0;
+        barrier = side === 'even' ? 'Even' : 'Odd';
+      } else if (tradeType === 'trade2') {
         selectedDigit = side === 'over4' ? 4 : 5;
         barrier = side === 'over4' ? 'Superior 4' : 'Inferior 5';
       } else if (tradeType === 'trade3') {
@@ -500,7 +532,7 @@ export function useRaBot({
 
     const digit = getLastDigit(currentTick.quote, pipSize);
     const cfg = cfgRef.current;
-    const side = sideOf(digit, cfg.tradeType ?? 'trade1');
+    const side = sideOf(digit, cfg.tradeType ?? 'trade1', cfg.trade1Contract ?? 'overunder');
 
     setDigitRecord((prev) => [...prev.slice(-(DIGIT_RECORD_SIZE - 1)), digit]);
 
@@ -571,8 +603,7 @@ export function useRaBot({
         // over6→over4 / under3→under5 under Trade 3. Counter always trades
         // the opposite of that natural side.
         const natural = naturalTradeSide(confirmedSide as Exclude<RaDetectionSide, null>);
-        const tradeSide: Exclude<RaSide, null> =
-          cfg.tradingMode === 'trend' ? natural : natural === 'over4' ? 'under5' : 'over4';
+        const tradeSide: Exclude<RaSide, null> = cfg.tradingMode === 'trend' ? natural : oppositeSide(natural);
 
         // Open a fresh burst: reset this burst's own running P/L display
         // before firing the opening trade.
