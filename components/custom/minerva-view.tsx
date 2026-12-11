@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
@@ -42,6 +43,14 @@ import { MinervaInsufficientFundsDialog } from '@/components/custom/minerva-insu
 import { MinervaSettingsProfilesDialog } from '@/components/custom/minerva-settings-profiles-dialog';
 import { useDigitAlerts, type DigitAlertFire } from '@/hooks/use-digit-alerts';
 import { DigitAlertsPanel } from '@/components/custom/digit-alerts-panel';
+import {
+  readHandoff,
+  clearHandoff,
+  endLoop,
+  isLoopActive,
+  requestResume,
+  type MinervaHandoff,
+} from '@/lib/minerva-handoff';
 import type {
   ActiveSymbol,
   Tick,
@@ -95,6 +104,8 @@ type Tab = 'chart' | 'digits' | 'trades' | 'logs' | 'alerts';
 export interface MinervaViewProps {
   isConnected: boolean;
   isAuthenticated: boolean;
+  /** 'demo' / 'real' for the logged-in account; the Auto scan handoff only runs on demo. */
+  accountType?: 'demo' | 'real' | null;
   balanceLabel: string | null;
   /** Raw numeric account balance, used by Minerva's own bot to check
    *  whether the next martingale stake within a burst is affordable before
@@ -609,6 +620,7 @@ function CollapsibleSidePanel({
 export function MinervaView({
   isConnected,
   isAuthenticated,
+  accountType = null,
   balanceLabel,
   balance,
   ws,
@@ -991,6 +1003,102 @@ export function MinervaView({
   };
 
   const handleStart = handleRaStart;
+
+  // --- Auto scan handoff (see lib/minerva-handoff.ts). The Backtest page's
+  // Auto tab picks a market + Trade 1 contract and opens Minerva. Here:
+  // load the named preset, switch to Trade 1 with that contract (keeping
+  // the preset's own multiplier and everything else), select the market
+  // and start. When the run hits take profit or stop loss, go back to
+  // Backtest to scan again; a manual Stop (or "End auto loop") ends it.
+  const router = useRouter();
+  const [handoff, setHandoff] = useState<MinervaHandoff | null>(null);
+  const [handoffStage, setHandoffStage] = useState<'starting' | 'running' | 'returning' | 'ended' | null>(null);
+
+  useEffect(() => {
+    const h = readHandoff();
+    if (!h) return;
+    clearHandoff();
+    if (!isLoopActive()) return;
+    let profile: RobotSettingsProfileRecord | undefined;
+    try {
+      const raw = window.localStorage.getItem(ROBOT_SETTINGS_PROFILES_STORAGE_KEY);
+      const map: RobotSettingsProfilesMap = raw ? (JSON.parse(raw) as RobotSettingsProfilesMap) : {};
+      profile = map[h.preset];
+    } catch {
+      profile = undefined;
+    }
+    if (!profile) {
+      endLoop();
+      toast.error(localize('Auto scan: preset "{{name}}" not found', { name: h.preset }), {
+        description: 'Save a Minerva settings profile with that name, then start the Auto scan again.',
+        duration: 15000,
+      });
+      return;
+    }
+    applySettings(profile.settings);
+    setActiveProfileName(h.preset);
+    setRaTradeType('trade1');
+    // Set directly (not changeTrade1Contract) so the preset's own stake
+    // multiplier is kept instead of the contract's default.
+    setRaTrade1Contract(h.contract);
+    if (activeSymbol?.underlying_symbol !== h.symbol) selectSymbol(h.symbol);
+    setHandoff(h);
+    setHandoffStage('starting');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Start once connected, logged in and on the handed-off market.
+  useEffect(() => {
+    if (handoffStage !== 'starting' || !handoff) return;
+    if (!isConnected || !isAuthenticated || accountType === null) return;
+    if (activeSymbol?.underlying_symbol !== handoff.symbol) {
+      if (symbols.some((x) => x.underlying_symbol === handoff.symbol)) selectSymbol(handoff.symbol);
+      return;
+    }
+    if (accountType !== 'demo') {
+      endLoop();
+      setHandoffStage('ended');
+      toast.error(localize('Auto scan handoff only runs on a demo account.'), { duration: 10000 });
+      return;
+    }
+    if (raBot.running) return;
+    handleRaStart();
+    setHandoffStage('running');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoffStage, handoff, isConnected, isAuthenticated, accountType, activeSymbol, symbols, raBot.running]);
+
+  // When the run ends: take profit / stop loss → back to Backtest to rescan;
+  // anything else (manual Stop, insufficient funds, timeouts) ends the loop.
+  useEffect(() => {
+    if (handoffStage !== 'running' || raBot.running || !raBot.stoppedReason) return;
+    const reason = raBot.stoppedReason;
+    if ((reason === 'take-profit' || reason === 'stop-loss') && isLoopActive()) {
+      requestResume(reason);
+      setHandoffStage('returning');
+      toast.info(localize('Auto scan: back to Backtest in a few seconds to scan again.'));
+      return;
+    }
+    endLoop();
+    setHandoffStage('ended');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoffStage, raBot.running, raBot.stoppedReason]);
+
+  // Short pause so the result is visible, then back to Backtest. Ending the
+  // loop during the pause (stage → 'ended') cancels the trip.
+  useEffect(() => {
+    if (handoffStage !== 'returning') return;
+    const t = setTimeout(() => {
+      if (isLoopActive()) router.push('/backtest');
+    }, 4000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoffStage]);
+
+  const endAutoLoop = () => {
+    endLoop();
+    setHandoffStage('ended');
+    toast.info(localize('Auto loop ended. Minerva keeps running until you stop it.'));
+  };
 
   return (
     <>
@@ -1434,6 +1542,38 @@ export function MinervaView({
             </div>
           )}
           </fieldset>
+
+          {handoff && handoffStage && (
+            <div
+              className={cn(
+                'flex items-start gap-2 rounded-lg border p-3 text-xs',
+                handoffStage === 'ended'
+                  ? 'border-border bg-muted/30 text-muted-foreground'
+                  : 'border-primary/50 bg-primary/10 text-primary'
+              )}
+            >
+              <span className="flex-1">
+                <span className="font-bold">
+                  {handoffStage === 'ended' ? localize('Auto loop ended') : localize('Started by Auto scan {{n}}', { n: handoff.scanNo })}
+                </span>
+                {' · '}
+                {handoff.symbolName.replace('Volatility ', 'Vol ').replace(' Index', '')} · Trade 1 ·{' '}
+                {handoff.contract === 'evenodd' ? 'Even/Odd' : 'Digit Over/Under'} · {localize('preset')} {handoff.preset}
+                <span className="block text-[11px] opacity-80">
+                  {handoffStage === 'returning'
+                    ? localize('Going back to Backtest to scan again…')
+                    : handoffStage === 'ended'
+                      ? localize('Minerva will not go back to Backtest after this run.')
+                      : localize('Returns to Backtest to rescan when take profit or stop loss is hit.')}
+                </span>
+              </span>
+              {(handoffStage === 'starting' || handoffStage === 'running') && (
+                <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={endAutoLoop}>
+                  <Localize i18n_default_text="End auto loop" />
+                </Button>
+              )}
+            </div>
+          )}
 
           <Button
             className="w-full"

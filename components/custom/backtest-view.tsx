@@ -13,6 +13,7 @@ import { pipSizeFromPip } from '@/lib/digit-stats';
 import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
 import { useBacktest } from '@/hooks/use-backtest';
 import { AutoTraderView } from '@/components/custom/auto-trader-view';
+import { isLoopActive } from '@/lib/minerva-handoff';
 import {
   CONTRACT_LABELS,
   STREAK_WORDS,
@@ -88,6 +89,10 @@ function symbolName(code: string, symbols: ActiveSymbol[]): string {
 
 export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticated, accountType, balance }: BacktestViewProps) {
   const [tab, setTab] = useState<Tab>('manual');
+  // Coming back from a Minerva handoff: open the Auto tab so the rescan is visible.
+  useEffect(() => {
+    if (isLoopActive()) setTab('auto');
+  }, []);
   const [cfg, setCfg] = useState<SavedSettings>(DEFAULTS);
   const [restored, setRestored] = useState(false);
   const set = <K extends keyof SavedSettings>(key: K, value: SavedSettings[K]) =>

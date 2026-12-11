@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Radar, Play, Square, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -13,6 +14,7 @@ import { CONTRACT_LABELS, MIN_STAKE, type BacktestContract, type BacktestDirecti
 import { countCombos, describeCombo, MIN_TRAIN_TRADES, MIN_TEST_TRADES } from '@/lib/auto-scan';
 import { useAutoTrader, type AutoSettings } from '@/hooks/use-auto-trader';
 import { clearStoredTicks, storedHours } from '@/lib/tick-store';
+import { endLoop, takeResume } from '@/lib/minerva-handoff';
 import type { ActiveSymbol, DerivWS } from '@deriv/core';
 
 const STORAGE_KEY = 'centurium:auto-settings';
@@ -45,6 +47,8 @@ interface Saved {
   tradeMode: 'once' | 'untilTp';
   nearStopLoss: 'stop' | 'shrink';
   practiceForce: boolean;
+  handoffEnabled: boolean;
+  handoffPreset: string;
 }
 
 const DEFAULTS: Saved = {
@@ -67,6 +71,8 @@ const DEFAULTS: Saved = {
   tradeMode: 'once',
   nearStopLoss: 'stop',
   practiceForce: false,
+  handoffEnabled: false,
+  handoffPreset: 'DEC',
 };
 
 interface AutoTraderViewProps {
@@ -126,7 +132,30 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
     }
   }, [restored, cfg]);
 
-  const bot = useAutoTrader({ ws, isConnected, isAuthenticated, accountType, balance, currency, symbols });
+  const router = useRouter();
+  const bot = useAutoTrader({
+    ws,
+    isConnected,
+    isAuthenticated,
+    accountType,
+    balance,
+    currency,
+    symbols,
+    onHandoff: (h) => router.push(`/minerva?symbol=${encodeURIComponent(h.symbol)}`),
+  });
+
+  // Back from Minerva (take profit / stop loss): scan again automatically
+  // with the saved settings once connected and logged in.
+  const resumeRef = useRef<{ reason: string } | null>(null);
+  const [resumeNote, setResumeNote] = useState('');
+  useEffect(() => {
+    resumeRef.current = takeResume();
+    if (resumeRef.current) {
+      setResumeNote(
+        `Back from Minerva (${resumeRef.current.reason === 'take-profit' ? 'take profit' : 'stop loss'} hit). Scanning again…`
+      );
+    }
+  }, []);
 
   // How much history is saved in this browser; refreshed after every scan.
   useEffect(() => {
@@ -167,6 +196,7 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
       tradeMode: cfg.tradeMode,
       nearStopLoss: cfg.nearStopLoss,
       practiceForce: cfg.practiceForce,
+      handoffPreset: cfg.handoffEnabled ? cfg.handoffPreset.trim() : '',
       allowReal,
     };
   };
@@ -182,6 +212,20 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
   const secs = String(bot.countdown % 60).padStart(2, '0');
   const winRate = bot.stats.trades ? bot.stats.wins / bot.stats.trades : null;
   const canStart = isConnected && isAuthenticated && !busy && (!isReal || allowReal);
+
+  useEffect(() => {
+    if (!resumeRef.current || !restored || !canStart || accountType === null) return;
+    resumeRef.current = null;
+    void bot.start(settings());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restored, canStart, accountType]);
+
+  const stopAll = () => {
+    resumeRef.current = null;
+    endLoop();
+    setResumeNote('');
+    bot.stop();
+  };
 
   const statusText =
     bot.phase === 'scanning'
@@ -429,6 +473,48 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
             </div>
           </div>
 
+          <div
+            className={cn(
+              'flex flex-col gap-2 rounded-lg border p-3 text-sm',
+              cfg.handoffEnabled && !isReal ? 'border-primary/50 bg-primary/10 text-primary' : 'bg-background/40 text-muted-foreground',
+              isReal && 'opacity-60'
+            )}
+          >
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+                checked={cfg.handoffEnabled && !isReal}
+                onChange={(e) => {
+                  set('handoffEnabled', e.target.checked);
+                  if (!e.target.checked) endLoop();
+                }}
+                disabled={busy || isReal}
+              />
+              <span>
+                <span className="font-semibold">Hand off to Minerva</span>
+                <span className="block text-xs">
+                  {isReal
+                    ? 'Only available on a demo account.'
+                    : 'After each scan, open Minerva on the top Even/Odd or Over/Under row (Rise/Fall skipped), load the preset below, set Trade 1 to that contract and start. Comes back to rescan when Minerva hits take profit or stop loss. The row is used whether or not it passed.'}
+                </span>
+              </span>
+            </label>
+            <div className="grid items-end gap-3 sm:grid-cols-[10rem_1fr]">
+              <div className="flex flex-col gap-1">
+                <Label className="text-xs uppercase text-muted-foreground">Minerva preset</Label>
+                <Input
+                  value={cfg.handoffPreset}
+                  onChange={(e) => set('handoffPreset', e.target.value)}
+                  disabled={busy || isReal || !cfg.handoffEnabled}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Stake, multiplier, streak, Trend/Counter, take profit, stop loss and run mode all come from this preset. The Trading settings above aren&apos;t used while this is on.
+              </p>
+            </div>
+          </div>
+
           <label
             className={cn(
               'flex items-start gap-2 rounded-lg border p-3 text-sm',
@@ -485,11 +571,12 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
             <Button disabled={!canStart || Number(cfg.stake) < MIN_STAKE} onClick={() => void bot.start(settings())}>
               <Play className="mr-2 h-4 w-4" /> {busy ? 'Auto running…' : 'Start auto'}
             </Button>
-            <Button variant="destructive" disabled={!busy} onClick={bot.stop}>
+            <Button variant="destructive" disabled={!busy && !resumeNote} onClick={stopAll}>
               <Square className="mr-2 h-4 w-4" /> Stop
             </Button>
           </div>
           {!isAuthenticated && <p className="text-xs text-muted-foreground">Log in to trade. You can still use the Manual test tab without an account.</p>}
+          {resumeNote && <p className="rounded-lg border border-primary/50 bg-primary/10 p-3 text-sm font-medium text-primary">{resumeNote}</p>}
           {statusText && <p className="rounded-lg border bg-background/40 p-3 text-sm font-medium">{statusText}</p>}
 
           <div className="grid grid-cols-2 gap-2 text-center text-sm sm:grid-cols-4">
