@@ -130,6 +130,8 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
   const [scanNo, setScanNo] = useState(0);
   const [chosen, setChosen] = useState<ComboResult | null>(null);
   const [countdown, setCountdown] = useState(0);
+  /** Why we're in the 'waiting' phase: nothing passed, or the rescan timer after Minerva. */
+  const [waitReason, setWaitReason] = useState<'nothing' | 'timer'>('nothing');
   const [stats, setStats] = useState<AutoStats>(EMPTY_STATS);
   const [log, setLog] = useState<AutoLogEntry[]>([]);
   /** True while practice mode is trading a setup that failed the double check. */
@@ -445,7 +447,11 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
   );
 
   const start = useCallback(
-    async (s: AutoSettings) => {
+    /**
+     * firstScanAt: when set, wait until then before the first scan (used when
+     * coming back from Minerva, so scans keep to the "Rescan every" setting).
+     */
+    async (s: AutoSettings, opts?: { firstScanAt?: number }) => {
       if (runningRef.current) return;
       if (!ws || !isConnected) return addLog('error', 'Not connected to Deriv yet.');
       if (!isAuthenticated) return addLog('error', 'Log in to trade.');
@@ -480,8 +486,21 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
 
       let n = 0;
       let handedOff = false;
+      const firstWait = opts?.firstScanAt ? Math.ceil((opts.firstScanAt - Date.now()) / 1000) : 0;
+      if (firstWait > 0) {
+        addLog('info', `Next scan in ${Math.floor(firstWait / 60)}:${String(firstWait % 60).padStart(2, '0')} (rescan every ${s.rescanMinutes} min, counted from the last scan).`);
+        setWaitReason('timer');
+        setPhase('waiting');
+        for (let t = firstWait; t > 0 && runningRef.current; t--) {
+          setCountdown(t);
+          await sleep(1000);
+        }
+        setCountdown(0);
+        setWaitReason('nothing');
+      }
       while (runningRef.current) {
         n++;
+        const scanStartedAt = Date.now();
         const result = await runScan(s, n);
         if (!runningRef.current) break;
         // Hand off to Minerva: take the top tradable row (Even/Odd or
@@ -497,6 +516,7 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
               contract: pick.contract === 'evenodd' ? 'evenodd' : 'overunder',
               preset: s.handoffPreset,
               scanNo: n,
+              scanStartedAt,
               trainRate: pick.train.winRate,
               testRate: pick.test.winRate,
             };
@@ -547,10 +567,11 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
       setPracticeActive(false);
       setPhase('idle');
       setCountdown(0);
+      setWaitReason('nothing');
       addLog('info', handedOff ? 'Opening Minerva…' : 'Auto stopped.');
     },
     [ws, isConnected, isAuthenticated, accountType, runScan, tradeCombo, addLog, onHandoff]
   );
 
-  return { running, phase, progress, scan, scanNo, chosen, countdown, stats, log, practiceActive, start, stop };
+  return { running, phase, waitReason, progress, scan, scanNo, chosen, countdown, stats, log, practiceActive, start, stop };
 }
