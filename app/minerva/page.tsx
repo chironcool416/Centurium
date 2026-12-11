@@ -68,6 +68,7 @@ export default function MinervaPage() {
         <MinervaView
           isConnected={trading.isConnected}
           isAuthenticated={isAuthenticated}
+          accountType={isAuthenticated && activeAccount ? activeAccount.account_type : null}
           balanceLabel={balanceLabel}
           balance={balance}
           ws={ws}
