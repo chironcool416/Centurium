@@ -9,6 +9,8 @@ export const CLOUD_SYNCED_KEYS = [
   'centurium:robot-settings-active-profile',
   'centurium:evenodd-settings-profiles',
   'centurium:evenodd-settings-active-profile',
+  'centurium:backtest-manual-presets',
+  'centurium:backtest-auto-presets',
 ] as const;
 
 export type CloudSyncedKey = (typeof CLOUD_SYNCED_KEYS)[number];
