@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Radar, Play, Square, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { Radar, Play, Square, AlertTriangle, CheckCircle2, ShieldAlert, Hourglass } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -149,9 +149,11 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
   // "Rescan every" setting, counted from when the last scan started.
   const resumeRef = useRef<{ reason: string; lastScanAt: number } | null>(null);
   const [resumeNote, setResumeNote] = useState('');
+  const [returnReason, setReturnReason] = useState<'take-profit' | 'stop-loss' | null>(null);
   useEffect(() => {
     resumeRef.current = takeResume();
     if (resumeRef.current) {
+      setReturnReason(resumeRef.current.reason === 'take-profit' ? 'take-profit' : 'stop-loss');
       setResumeNote(
         `Back from Minerva (${resumeRef.current.reason === 'take-profit' ? 'take profit' : 'stop loss'} hit). Next scan follows your "Rescan every" setting.`
       );
@@ -227,8 +229,38 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
     resumeRef.current = null;
     endLoop();
     setResumeNote('');
+    setReturnReason(null);
     bot.stop();
   };
+
+  // Countdown between scans: a big pinned card plus the browser tab title.
+  const waiting = bot.running && bot.phase === 'waiting' && bot.countdown > 0;
+  const waitTotal = Math.max(1, Math.round((Math.max(1, parseFloat(cfg.rescanMinutes) || 15)) * 60));
+  const waitPct = Math.min(100, Math.max(0, ((waitTotal - bot.countdown) / waitTotal) * 100));
+  const nextScanAt = waiting
+    ? new Date(Date.now() + bot.countdown * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '';
+  const waitWhy =
+    bot.waitReason === 'timer'
+      ? `Back from Minerva · ${returnReason === 'stop-loss' ? 'stop loss' : 'take profit'} hit`
+      : 'No combination passed · not trading';
+  const baseTitleRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (waiting) {
+      if (baseTitleRef.current === null) baseTitleRef.current = document.title;
+      document.title = `Next scan ${mins}:${secs} · Centurium`;
+    } else if (baseTitleRef.current !== null) {
+      document.title = baseTitleRef.current;
+      baseTitleRef.current = null;
+    }
+  }, [waiting, mins, secs]);
+  useEffect(
+    () => () => {
+      if (baseTitleRef.current !== null && typeof document !== 'undefined') document.title = baseTitleRef.current;
+    },
+    []
+  );
 
   const statusText =
     bot.phase === 'scanning'
@@ -245,6 +277,37 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
 
   return (
     <div className="flex flex-col gap-4">
+      {waiting && (
+        <div
+          role="timer"
+          aria-live="off"
+          aria-label={`Next scan in ${mins} minutes ${secs} seconds`}
+          className="sticky top-[84px] z-40 rounded-xl border-2 border-amber-500/70 bg-amber-950/85 p-4 shadow-lg backdrop-blur-md sm:p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-1.5 text-sm font-medium text-amber-300">
+                <Hourglass className="h-4 w-4" /> Next scan in
+              </div>
+              <div className="text-5xl font-semibold leading-tight tabular-nums text-white sm:text-6xl">
+                {mins}:{secs}
+              </div>
+              <div className="text-sm text-amber-100/80">
+                at {nextScanAt} · rescan every {Math.max(1, parseFloat(cfg.rescanMinutes) || 15)} min
+              </div>
+            </div>
+            <div className="flex flex-col items-end gap-2 text-right">
+              <div className="text-sm text-amber-100/90">{waitWhy}</div>
+              <Button variant="destructive" size="sm" onClick={stopAll}>
+                <Square className="mr-1.5 h-4 w-4" /> Stop
+              </Button>
+            </div>
+          </div>
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-amber-900/60">
+            <div className="h-full bg-amber-400 transition-[width] duration-1000 ease-linear" style={{ width: `${waitPct}%` }} />
+          </div>
+        </div>
+      )}
       <Card className="panel-glow bg-card/40 backdrop-blur-md">
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-lg">
@@ -581,8 +644,8 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
             </Button>
           </div>
           {!isAuthenticated && <p className="text-xs text-muted-foreground">Log in to trade. You can still use the Manual test tab without an account.</p>}
-          {resumeNote && <p className="rounded-lg border border-primary/50 bg-primary/10 p-3 text-sm font-medium text-primary">{resumeNote}</p>}
-          {statusText && <p className="rounded-lg border bg-background/40 p-3 text-sm font-medium">{statusText}</p>}
+          {resumeNote && !waiting && <p className="rounded-lg border border-primary/50 bg-primary/10 p-3 text-sm font-medium text-primary">{resumeNote}</p>}
+          {statusText && !waiting && <p className="rounded-lg border bg-background/40 p-3 text-sm font-medium">{statusText}</p>}
 
           <div className="grid grid-cols-2 gap-2 text-center text-sm sm:grid-cols-4">
             <div className="rounded-lg border bg-background/40 p-2"><div className="text-xs text-muted-foreground">Trades</div><b>{bot.stats.trades}</b></div>
