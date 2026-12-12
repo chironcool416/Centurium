@@ -7,6 +7,8 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { Localize } from '@deriv-com/translations';
 import { cloudSetItem, cloudRemoveItem } from '@/lib/cloud-sync';
+import { startAlarm, silenceAlarm } from '@/lib/connection-alarm';
+import { ConnectionAlarmBanner } from '@/components/custom/connection-alarm-banner';
 import { CLOUD_SYNC_EVENT } from '@/lib/cloud-sync-keys';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -947,6 +949,7 @@ export function MinervaView({
     };
     const reason = raBot.stoppedReason;
     if (reason && where[reason]) {
+      startAlarm(`Minerva stopped: no response (stuck ${where[reason]}).`);
       toast.error(localize('Minerva stopped: no response'), {
         description: `Stuck ${where[reason]}. Check Reports for any open contract before restarting.`,
         duration: 15000,
@@ -955,6 +958,7 @@ export function MinervaView({
   }, [raBot.stoppedReason]);
 
   const handleRaStart = () => {
+    silenceAlarm();
     if (raBot.running) {
       raBot.stop('manual');
       toast.info(localize('Robot stopped'));
@@ -1129,6 +1133,9 @@ export function MinervaView({
       onLoad={handleLoadProfile}
       onDelete={handleDeleteProfile}
     />
+    <div className="sticky top-[84px] z-40 mx-auto w-full max-w-[1760px] px-3 sm:px-4 empty:hidden">
+      <ConnectionAlarmBanner className="mt-4" />
+    </div>
     <div className="minerva-theme w-full max-w-[1760px] mx-auto px-3 py-4 sm:px-4 flex flex-col lg:flex-row gap-4">
       {/* Left: Automated Robot settings. Collapsible — expanded by default,
           and mutually exclusive with the Manual panel on the far right.

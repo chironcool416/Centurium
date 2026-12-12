@@ -15,6 +15,8 @@ import { countCombos, describeCombo, MIN_TRAIN_TRADES, MIN_TEST_TRADES } from '@
 import { useAutoTrader, type AutoSettings } from '@/hooks/use-auto-trader';
 import { clearStoredTicks, storedHours } from '@/lib/tick-store';
 import { endLoop, takeResume } from '@/lib/minerva-handoff';
+import { ConnectionAlarmBanner } from '@/components/custom/connection-alarm-banner';
+import { BacktestPresetBar } from '@/components/custom/backtest-preset-bar';
 import type { ActiveSymbol, DerivWS } from '@deriv/core';
 
 const STORAGE_KEY = 'centurium:auto-settings';
@@ -277,6 +279,14 @@ export function AutoTraderView({ ws, isConnected, isAuthenticated, accountType, 
 
   return (
     <div className="flex flex-col gap-4">
+      <ConnectionAlarmBanner className="sticky top-[84px] z-40" />
+      <BacktestPresetBar<Saved>
+        storageKey="centurium:backtest-auto-presets"
+        current={cfg}
+        onApply={(p) => setCfg({ ...DEFAULTS, ...p })}
+        disabled={busy}
+        disabledReason="Stop Auto to load or change presets."
+      />
       {waiting && (
         <div
           role="timer"

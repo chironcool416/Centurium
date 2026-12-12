@@ -13,6 +13,7 @@ import { pipSizeFromPip } from '@/lib/digit-stats';
 import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
 import { useBacktest } from '@/hooks/use-backtest';
 import { AutoTraderView } from '@/components/custom/auto-trader-view';
+import { BacktestPresetBar } from '@/components/custom/backtest-preset-bar';
 import { isLoopActive } from '@/lib/minerva-handoff';
 import {
   CONTRACT_LABELS,
@@ -165,6 +166,14 @@ export function BacktestView({ ws, isConnected, symbols, currency, isAuthenticat
 
       {/* Both tabs stay mounted so a running Auto session survives switching tabs. */}
       <div className={cn(tab === 'auto' && 'hidden')}>
+        <BacktestPresetBar<SavedSettings>
+          storageKey="centurium:backtest-manual-presets"
+          current={cfg}
+          onApply={(p) => setCfg({ ...DEFAULTS, ...p })}
+          disabled={loading}
+          disabledReason="Wait for the test to finish to load or change presets."
+        />
+        <div className="h-4" />
       <div className="flex flex-col gap-4">
       <Card className="panel-glow bg-card/40 backdrop-blur-md">
         <CardHeader className="pb-3">
