@@ -6,6 +6,7 @@ import { getLastDigit, pipSizeFromPip } from '@/lib/digit-stats';
 import { SYMBOL_DISPLAY_NAMES } from '@/lib/active-symbols-display-names';
 import { loadHistory } from '@/lib/tick-history';
 import { CONTRACT_LABELS, MIN_STAKE, type BacktestContract, type BacktestDirection, type Side, type StakeMode } from '@/lib/backtest';
+import { startAlarm, silenceAlarm } from '@/lib/connection-alarm';
 import { writeHandoff, type MinervaHandoff } from '@/lib/minerva-handoff';
 import {
   runAutoScan,
@@ -158,6 +159,7 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
   useEffect(() => {
     if (!isConnected && runningRef.current) {
       addLog('error', 'Connection lost. Auto stopped.');
+      startAlarm('Connection lost. Auto stopped.');
       stop();
     }
   }, [isConnected, stop, addLog]);
@@ -475,6 +477,7 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
         return addLog('error', 'Hand off to Minerva only runs on a demo account. Switch to demo, or turn it off.');
       }
 
+      silenceAlarm();
       runningRef.current = true;
       setRunning(true);
       setStats({ ...EMPTY_STATS, nextStake: s.stake });
