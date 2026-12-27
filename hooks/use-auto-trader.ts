@@ -379,7 +379,7 @@ export function useAutoTrader({ ws, isConnected, isAuthenticated, accountType, b
               currency,
               duration: 1,
               duration_unit: 't',
-              symbol: combo.symbol,
+              underlying_symbol: combo.symbol,
               ...(params.barrier ? { barrier: params.barrier } : {}),
             },
           });
