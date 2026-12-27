@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import type { DerivWS } from '@deriv/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { DigitStatsBar } from '@/components/digit-stats-bar';
+import { getLastDigit } from '@/lib/digit-stats';
 import { SymbolSelector } from '@/components/custom/symbol-selector';
 import type { useDigitsTrading } from '@/hooks/use-digits-trading';
 import { useSequenceDifferBot } from '@/hooks/use-sequence-differ-bot';
@@ -82,6 +84,23 @@ export function DifferBotView({ ws, trading, isAuthenticated, currency, balance 
       </fieldset>
 
       <section className="space-y-3 rounded-lg border border-border bg-card/70 p-4">
+        <DigitStatsBar
+          digitStats={trading.digitStats}
+          lastDigit={trading.lastDigit}
+          selectedDigit={form.target === 'any' ? -1 : Number(form.target)}
+          onDigitSelect={(d) => { if (!bot.running) update({ target: String(d) }); }}
+        />
+        <div className="text-sm text-muted-foreground">Recent digits, newest on the right</div>
+        <div className="flex justify-end gap-1 overflow-hidden" dir="ltr">
+          {trading.prices.slice(-20).map((price, i, list) => (
+            <span key={i} className={`flex h-7 w-7 shrink-0 items-center justify-center rounded border font-mono text-sm ${i === list.length - 1 ? 'border-primary text-primary' : 'border-border'}`}>
+              {getLastDigit(price, trading.pipSize)}
+            </span>
+          ))}
+        </div>
+      </section>
+
+      <section className="space-y-3 rounded-lg border border-border bg-card/70 p-4">
         <label className="flex items-center justify-between text-sm">
           Digit N
           <select className="rounded-md border border-border bg-background p-2" value={form.target}
@@ -139,6 +158,27 @@ export function DifferBotView({ ws, trading, isAuthenticated, currency, balance 
         {bot.trading ? 'Trade open. ' : ''}
         Wins {bot.stats.wins}, losses {bot.stats.losses}, P/L {bot.stats.pnl.toFixed(2)} {currency}
       </p>
+      <h2 className="text-lg font-semibold">Logs</h2>
+      <div className="max-h-72 overflow-auto rounded-lg border border-border bg-card/70">
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr>{['Time', 'Differ', 'Exit digit', 'Stake', 'Profit'].map((h) => <th key={h} className="p-2">{h}</th>)}</tr>
+          </thead>
+          <tbody>
+            {bot.trades.map((t) => (
+              <tr key={t.id} className="border-t border-border">
+                <td className="p-2">{t.time}</td>
+                <td className="p-2">{t.digit}</td>
+                <td className="p-2">{t.exit ?? '-'}</td>
+                <td className="p-2">{t.stake.toFixed(2)}</td>
+                <td className={`p-2 ${t.profit > 0 ? 'text-green-500' : 'text-red-500'}`}>{t.profit.toFixed(2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {bot.trades.length === 0 && <p className="p-2 text-xs text-muted-foreground">No trades yet.</p>}
+      </div>
+      <h3 className="text-sm font-semibold">Activity</h3>
       <ul className="max-h-64 space-y-1 overflow-y-auto text-xs text-muted-foreground">
         {bot.log.map((l) => <li key={l.id}>{l.text}</li>)}
       </ul>
