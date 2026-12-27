@@ -11,6 +11,9 @@ export interface SeqBotConfig {
   stake: number;
   takeProfit: number; // 0 = off
   stopLoss: number; // 0 = off
+  multiplier: number; // 1 = no martingale
+  startAfter: number; // losses in a row before multiplying
+  maxStake: number;
 }
 
 interface Params {
@@ -35,6 +38,7 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
   const pnlRef = useRef(0);
   const cfgRef = useRef<SeqBotConfig | null>(null);
   const logId = useRef(0);
+  const lossRef = useRef(0);
 
   const addLog = useCallback((text: string) => {
     const line = `${new Date().toLocaleTimeString()}  ${text}`;
@@ -57,6 +61,7 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
   const start = useCallback((cfg: SeqBotConfig) => {
     cfgRef.current = cfg;
     pnlRef.current = 0;
+    lossRef.current = 0;
     setStats({ wins: 0, losses: 0, pnl: 0 });
     runningRef.current = true;
     setRunning(true);
@@ -67,21 +72,26 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
   const trade = useCallback(async (digit: number, market: string) => {
     const cfg = cfgRef.current!;
     if (!ws) return;
-    if (balance !== null && cfg.stake > balance) return stop('Stopped: insufficient balance');
+    const steps = Math.max(0, lossRef.current - cfg.startAfter);
+    const stake = Math.round(cfg.stake * Math.pow(cfg.multiplier, steps) * 100) / 100;
+    if (stake > cfg.maxStake) return stop(`Stopped: next stake ${stake.toFixed(2)} is over your maximum`);
+    if (cfg.stopLoss > 0 && stake - pnlRef.current > cfg.stopLoss + 0.001)
+      return stop(`Stopped: losing the next stake ${stake.toFixed(2)} would pass your stop loss`);
+    if (balance !== null && stake > balance) return stop('Stopped: insufficient balance');
     busyRef.current = true;
     setTrading(true);
     try {
       const res = await ws.send<{ buy?: { contract_id: number } }>({
         buy: 1,
-        price: cfg.stake,
+        price: stake,
         parameters: {
-          amount: cfg.stake, basis: 'stake', contract_type: 'DIGITDIFF', currency,
+          amount: stake, basis: 'stake', contract_type: 'DIGITDIFF', currency,
           duration: 1, duration_unit: 't', symbol: market, barrier: String(digit),
         },
       });
       if (!res.buy) throw new Error('Purchase failed');
       const contractId = res.buy.contract_id;
-      addLog(`Bought Differ ${digit} on ${market}`);
+      addLog(`Bought Differ ${digit} on ${market}, stake ${stake.toFixed(2)}`);
       const profit = await new Promise<number>((resolve, reject) => {
         let unsub: (() => void) | undefined;
         let done = false;
@@ -104,6 +114,7 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
       });
       pnlRef.current += profit;
       const won = profit > 0;
+      lossRef.current = won ? 0 : lossRef.current + 1;
       setStats((s) => ({ wins: s.wins + (won ? 1 : 0), losses: s.losses + (won ? 0 : 1), pnl: pnlRef.current }));
       addLog(`${won ? 'Won' : 'Lost'} ${profit.toFixed(2)}`);
       if (cfg.takeProfit > 0 && pnlRef.current >= cfg.takeProfit) stop('Stopped: take profit reached');
