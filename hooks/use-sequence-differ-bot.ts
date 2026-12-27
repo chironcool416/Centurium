@@ -86,7 +86,7 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
         price: stake,
         parameters: {
           amount: stake, basis: 'stake', contract_type: 'DIGITDIFF', currency,
-          duration: 1, duration_unit: 't', symbol: market, barrier: String(digit),
+          duration: 1, duration_unit: 't', underlying_symbol: market, barrier: String(digit),
         },
       });
       if (!res.buy) throw new Error('Purchase failed');
