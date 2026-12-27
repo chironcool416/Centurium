@@ -12,6 +12,7 @@ const KEY = 'differ-sequence-settings';
 const DEFAULTS = {
   stages: [{ count: '3', seconds: '0' }, { count: '2', seconds: '20' }, { count: '1', seconds: '10' }],
   target: 'any', stake: '1', takeProfit: '5', stopLoss: '10',
+  multiplier: '2', startAfter: '0', maxStake: '10',
 };
 
 interface Props {
@@ -50,7 +51,9 @@ export function DifferBotView({ ws, trading, isAuthenticated, currency, balance 
   const stages = form.stages.map((s) => ({ count: Number(s.count), seconds: Number(s.seconds) }));
   const valid =
     stages.every((s, i) => Number.isInteger(s.count) && s.count >= 1 && (i === 0 || s.seconds > 0)) &&
-    Number(form.stake) >= 0.35 && Number(form.takeProfit) >= 0 && Number(form.stopLoss) >= 0;
+    Number(form.stake) >= 0.35 && Number(form.takeProfit) >= 0 && Number(form.stopLoss) >= 0 &&
+    Number(form.multiplier) >= 1 && Number.isInteger(Number(form.startAfter)) && Number(form.startAfter) >= 0 &&
+    Number(form.maxStake) >= Number(form.stake);
 
   const start = () =>
     bot.start({
@@ -59,6 +62,9 @@ export function DifferBotView({ ws, trading, isAuthenticated, currency, balance 
       stake: Math.round(Number(form.stake) * 100) / 100,
       takeProfit: Number(form.takeProfit),
       stopLoss: Number(form.stopLoss),
+      multiplier: Number(form.multiplier),
+      startAfter: Number(form.startAfter),
+      maxStake: Number(form.maxStake),
     });
 
   const number = (value: string, onChange: (v: string) => void, label: string) => (
@@ -116,6 +122,9 @@ export function DifferBotView({ ws, trading, isAuthenticated, currency, balance 
           <label>Stake ({currency}){number(form.stake, (v) => update({ stake: v }), 'Stake')}</label>
           <label>Take profit{number(form.takeProfit, (v) => update({ takeProfit: v }), 'Take profit')}</label>
           <label>Stop loss{number(form.stopLoss, (v) => update({ stopLoss: v }), 'Stop loss')}</label>
+          <label>Martingale multiplier{number(form.multiplier, (v) => update({ multiplier: v }), 'Martingale multiplier')}</label>
+          <label>Losses before multiplying{number(form.startAfter, (v) => update({ startAfter: v }), 'Losses before multiplying')}</label>
+          <label>Maximum stake{number(form.maxStake, (v) => update({ maxStake: v }), 'Maximum stake')}</label>
         </div>
       </section>
 
