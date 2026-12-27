@@ -6,7 +6,7 @@ import { useLogoSrc } from '@/components/custom/logo-src-provider';
 import { Header } from '@/components/custom/header';
 import { ThemeToggle } from '@/components/custom/theme-toggle';
 import { Footer } from '@/components/custom/footer';
-import { ScannerView } from '@/components/custom/scanner-view';
+import { DifferBotView } from '@/components/custom/differ-bot-view';
 
 export default function ScannerPage() {
   const logoSrc = useLogoSrc();
@@ -46,11 +46,10 @@ export default function ScannerPage() {
       />
       <div className={isAuthenticated ? 'h-[76px] shrink-0' : 'h-[66px] shrink-0'} />
       <div className="flex-1 pb-16">
-        <ScannerView
+        <DifferBotView
           ws={ws}
-          isConnected={trading.isConnected}
+          trading={trading}
           isAuthenticated={isAuthenticated}
-          symbols={trading.symbols}
           currency={currency}
           balance={balance}
         />
