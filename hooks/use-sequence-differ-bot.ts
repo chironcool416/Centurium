@@ -26,12 +26,15 @@ interface Params {
   balance: number | null;
 }
 
+export interface SeqTrade { id: number; time: string; digit: number; exit: number | null; stake: number; profit: number }
+
 export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, symbol, currency, balance }: Params) {
   const [running, setRunning] = useState(false);
   const [trading, setTrading] = useState(false);
   const [seq, setSeq] = useState(emptySeq);
   const [stats, setStats] = useState({ wins: 0, losses: 0, pnl: 0 });
   const [log, setLog] = useState<{ id: number; text: string }[]>([]);
+  const [trades, setTrades] = useState<SeqTrade[]>([]);
   const runningRef = useRef(false);
   const busyRef = useRef(false);
   const seqRef = useRef(emptySeq());
@@ -63,6 +66,7 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
     pnlRef.current = 0;
     lossRef.current = 0;
     setStats({ wins: 0, losses: 0, pnl: 0 });
+    setTrades([]);
     runningRef.current = true;
     setRunning(true);
     reset();
@@ -92,7 +96,7 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
       if (!res.buy) throw new Error('Purchase failed');
       const contractId = res.buy.contract_id;
       addLog(`Bought Differ ${digit} on ${market}, stake ${stake.toFixed(2)}`);
-      const profit = await new Promise<number>((resolve, reject) => {
+      const { profit, exitSpot } = await new Promise<{ profit: number; exitSpot: number | null }>((resolve, reject) => {
         let unsub: (() => void) | undefined;
         let done = false;
         const timer = setTimeout(() => {
@@ -101,18 +105,20 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
           reject(new Error('No settlement received. Check your Deriv statement'));
         }, 60_000);
         ws.subscribe({ proposal_open_contract: 1, contract_id: contractId }, (data) => {
-          const c = data.proposal_open_contract as { is_sold?: number; profit?: number } | undefined;
+          const c = data.proposal_open_contract as { is_sold?: number; profit?: number; exit_spot?: number | string } | undefined;
           if (done || !c?.is_sold) return;
           done = true;
           clearTimeout(timer);
           unsub?.();
-          resolve(Number(c.profit ?? 0));
+          resolve({ profit: Number(c.profit ?? 0), exitSpot: c.exit_spot != null ? Number(c.exit_spot) : null });
         }).then((s) => {
           unsub = s.unsubscribe;
           if (done) s.unsubscribe();
         }).catch(reject);
       });
       pnlRef.current += profit;
+      const exit = exitSpot === null ? null : getLastDigit(exitSpot, pipSize);
+      setTrades((t) => [{ id: contractId, time: new Date().toLocaleTimeString(), digit, exit, stake, profit }, ...t].slice(0, 100));
       const won = profit > 0;
       lossRef.current = won ? 0 : lossRef.current + 1;
       setStats((s) => ({ wins: s.wins + (won ? 1 : 0), losses: s.losses + (won ? 0 : 1), pnl: pnlRef.current }));
@@ -125,7 +131,7 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
       busyRef.current = false;
       setTrading(false);
     }
-  }, [ws, balance, currency, addLog, stop]);
+  }, [ws, balance, currency, pipSize, addLog, stop]);
 
   useEffect(() => {
     const cfg = cfgRef.current;
@@ -146,5 +152,5 @@ export function useSequenceDifferBot({ ws, isConnected, currentTick, pipSize, sy
 
   useEffect(() => () => { runningRef.current = false; }, []);
 
-  return { running, trading, seq, stats, log, start, stop };
+  return { running, trading, seq, stats, log, trades, start, stop };
 }
