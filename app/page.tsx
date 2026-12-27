@@ -3,7 +3,7 @@
 /**
  * Public homepage. Simple welcome screen with entry points into the
  * functional apps (Digits manual trading, the Operations/analysis view,
- * the Minerva automated bot, the AI Scanner, the Even/Odd bot, and the
+ * the Minerva automated bot, the Differ bot, the Even/Odd bot, and the
  * Backtest page for testing a rule on real past ticks).
  * Doesn't require auth — Header shows Log in / Sign up until the user
  * authenticates from inside one of the apps.
@@ -283,10 +283,10 @@ export default function HomePage() {
                   <Radar className="h-5 w-5" />
                 </div>
                 <h2 className="text-base font-semibold text-foreground">
-                  <Localize i18n_default_text="AI Scanner" />
+                  <Localize i18n_default_text="Differ bot" />
                 </h2>
                 <p className="text-sm text-muted-foreground">
-                  <Localize i18n_default_text="Scans every volatility market for the cleanest Over/Under setup, then trades it with a recovery flow." />
+                  <Localize i18n_default_text="Waits for your digit streak and timed confirmations, then trades Differ." />
                 </p>
                 <Button
                   asChild
@@ -294,7 +294,7 @@ export default function HomePage() {
                   className="mt-1 w-full hover:border-primary hover:bg-primary hover:text-primary-foreground"
                 >
                   <Link href="/scanner">
-                    <Localize i18n_default_text="Open AI Scanner" />
+                    <Localize i18n_default_text="Open Differ bot" />
                   </Link>
                 </Button>
               </CardContent>
